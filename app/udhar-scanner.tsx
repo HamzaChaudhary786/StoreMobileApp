@@ -141,12 +141,19 @@ export default function UdharScannerScreen() {
   const [deductStock, setDeductStock] = useState(false);
 
   const [scanning, setScanning] = useState(false);
+  const [savingPhotosOnly, setSavingPhotosOnly] = useState(false);
+  const [pendingPhotoSavePick, setPendingPhotoSavePick] = useState(false);
   const [committing, setCommitting] = useState(false);
   const [entries, setEntries] = useState<any[]>([]);
   const [summaryLines, setSummaryLines] = useState<any[]>([]);
   const [imageAnalyses, setImageAnalyses] = useState<any[]>([]);
   const [hasScanned, setHasScanned] = useState(false);
   const [reviewFilter, setReviewFilter] = useState<'all' | 'missing' | 'new_cust'>('all');
+  const [fallbackNotice, setFallbackNotice] = useState<{
+    type: 'saved' | 'duplicate' | 'needs_customer';
+    message: string;
+    scanError?: string;
+  } | null>(null);
 
   // Camera Modal
   const [permission, requestPermission] = useCameraPermissions();
@@ -304,17 +311,99 @@ export default function UdharScannerScreen() {
     }
   };
 
+  const savePhotosOnlyToCustomer = async (
+    custId: string,
+    note?: string
+  ): Promise<{ savedPhotosCount: number; reusedExistingPhotosCount: number } | null> => {
+    if (!custId || images.length === 0) return null;
+    try {
+      const res = await api.post(
+        `/customers/${custId}/khata-photos`,
+        {
+          images: images.map((img, idx) => ({
+            base64: img.base64,
+            mimeType: img.mimeType,
+            pageLabel: `Khata Page ${idx + 1}`,
+            note,
+          })),
+        },
+        { timeout: 60000 }
+      );
+      return {
+        savedPhotosCount: Number(res.data?.savedPhotosCount || 0),
+        reusedExistingPhotosCount: Number(res.data?.reusedExistingPhotosCount || 0),
+      };
+    } catch {
+      return null;
+    }
+  };
+
+  const runPhotoOnlySaveForCustomer = async (custId: string, custName?: string) => {
+    const resolvedName = custName || customers.find((c) => c.id === custId)?.name || 'Customer';
+    setSavingPhotosOnly(true);
+    try {
+      const res = await savePhotosOnlyToCustomer(custId, 'Saved directly without AI scan');
+      if (!res) {
+        Alert.alert('Save Failed', 'Could not save Khata photo(s).');
+        return;
+      }
+      if (res.savedPhotosCount > 0) {
+        const msg = `${res.savedPhotosCount} page pic(s) ${resolvedName} ke Khata mein save ho gayi hain!`;
+        setFallbackNotice({ type: 'saved', message: msg });
+        Alert.alert('Photo Saved', msg);
+      } else {
+        const msg = `Yeh page pic pehle se ${resolvedName} ke Khata mein mojood hai (duplicate skip kiya gaya).`;
+        setFallbackNotice({ type: 'duplicate', message: msg });
+        Alert.alert('Already Saved', msg);
+      }
+    } finally {
+      setSavingPhotosOnly(false);
+    }
+  };
+
+  const handleSavePhotosOnlyPress = async () => {
+    if (images.length === 0) {
+      Alert.alert('No Photo', 'Please capture or upload at least one photo first.');
+      return;
+    }
+    if (!targetCustomerId) {
+      setPendingPhotoSavePick(true);
+      setCustPickerTarget('global');
+      return;
+    }
+    await runPhotoOnlySaveForCustomer(targetCustomerId);
+  };
+
   const handleAnalyze = async () => {
     if (images.length === 0) {
       Alert.alert('No Photo', 'Please capture or upload at least one photo first.');
       return;
     }
+
+    setFallbackNotice(null);
+    setScanning(true);
+
     if (!serverConfigured && !customApiKey.trim()) {
-      Alert.alert('API Key Needed', 'Please add GEMINI_API_KEY on backend or enter one below.');
+      setShowApiKeyBox(true);
+      if (targetCustomerId) {
+        const custName = customers.find((c) => c.id === targetCustomerId)?.name || 'Customer';
+        const saved = await savePhotosOnlyToCustomer(targetCustomerId, 'Saved automatically (Gemini API key missing)');
+        if (saved) {
+          const msg =
+            saved.savedPhotosCount > 0
+              ? `AI scan nahi chal saka, lekin ${saved.savedPhotosCount} page pic ${custName} ke Khata mein save ho gayi hai!`
+              : `AI scan nahi chal saka — yeh page pic pehle se ${custName} ke Khata mein save hai.`;
+          setFallbackNotice({ type: saved.savedPhotosCount > 0 ? 'saved' : 'duplicate', message: msg });
+          Alert.alert('Photo Saved to Khata', msg);
+          setScanning(false);
+          return;
+        }
+      }
+      setScanning(false);
+      Alert.alert('API Key Needed', 'Please add GEMINI_API_KEY on backend or enter one above.');
       return;
     }
 
-    setScanning(true);
     try {
       const res = await api.post(
         '/customers/scanner/analyze',
@@ -345,16 +434,63 @@ export default function UdharScannerScreen() {
       if (dupPhotos.length > 0 && !res.data.entries?.length) {
         Alert.alert('Duplicate Photo Detected', dupPhotos[0]?.duplicateReason || 'This photo was already uploaded to Khata.');
       } else if (!res.data.entries?.length) {
-        Alert.alert('No Entries Detected', 'Could not find readable entries. You can add a line manually.');
+        const fallbackCustId = targetCustomerId || res.data.pageHeaderCustomer?.matchedCustomerId || '';
+        const custName =
+          customers.find((c) => c.id === fallbackCustId)?.name ||
+          res.data.pageHeaderCustomer?.customerName ||
+          'Customer';
+        if (fallbackCustId) {
+          const saved = await savePhotosOnlyToCustomer(fallbackCustId, 'Saved automatically (0 entries detected)');
+          if (saved && saved.savedPhotosCount > 0) {
+            const msg = `Scan se entries nahi niklein, lekin page pic ${custName} ke Khata mein save ho gayi hai!`;
+            setFallbackNotice({ type: 'saved', message: msg });
+            Alert.alert('Page Pic Saved', msg);
+          } else if (saved && saved.reusedExistingPhotosCount > 0) {
+            const msg = `Entries nahi niklein — aur yeh page pic pehle se ${custName} ke Khata mein save hai.`;
+            setFallbackNotice({ type: 'duplicate', message: msg });
+            Alert.alert('Already Saved', msg);
+          }
+        } else {
+          setFallbackNotice({
+            type: 'needs_customer',
+            message: 'Koi entry detect nahi hui — customer select karke "Save Photo(s) Only" dabayein taake pic save ho jaye.',
+          });
+          Alert.alert('No Entries Detected', 'Could not find readable entries. Select a customer to save photo or add a line manually.');
+        }
       }
     } catch (error: any) {
       const code = error?.response?.data?.code;
-      const errMsg = String(error?.response?.data?.message || '');
+      const errMsg = String(error?.response?.data?.message || 'Failed to analyze Udhar book photo');
       if (code === 'GEMINI_API_KEY_MISSING' || errMsg.toLowerCase().includes('invalid gemini api key')) {
         setServerConfigured(false);
         setShowApiKeyBox(true);
       }
-      Alert.alert('Scan Failed', errMsg || 'Failed to analyze Udhar book photo');
+
+      if (targetCustomerId) {
+        const custName = customers.find((c) => c.id === targetCustomerId)?.name || 'Customer';
+        const saved = await savePhotosOnlyToCustomer(targetCustomerId, `Saved after scan failure: ${errMsg.slice(0, 120)}`);
+        if (saved) {
+          const msg =
+            saved.savedPhotosCount > 0
+              ? `Scan nahi ho saka, lekin ${saved.savedPhotosCount} page pic ${custName} ke Khata mein save ho gayi hai!`
+              : `Scan nahi ho saka — yeh page pic pehle se ${custName} ke Khata mein save hai.`;
+          setFallbackNotice({
+            type: saved.savedPhotosCount > 0 ? 'saved' : 'duplicate',
+            scanError: errMsg,
+            message: msg,
+          });
+          Alert.alert('Scan Failed — Photo Saved', msg);
+          return;
+        }
+      } else {
+        setFallbackNotice({
+          type: 'needs_customer',
+          scanError: errMsg,
+          message: 'Scan nahi ho saka — Customer chunein aur "Save Photo(s) Only" dabayein taake pic save ho jaye.',
+        });
+      }
+
+      Alert.alert('Scan Failed', errMsg);
     } finally {
       setScanning(false);
     }
@@ -737,9 +873,9 @@ export default function UdharScannerScreen() {
           </View>
 
           <TouchableOpacity
-            style={[styles.scanButton, (scanning || images.length === 0) && { opacity: 0.45 }]}
+            style={[styles.scanButton, (scanning || savingPhotosOnly || images.length === 0) && { opacity: 0.45 }]}
             onPress={handleAnalyze}
-            disabled={scanning || images.length === 0}
+            disabled={scanning || savingPhotosOnly || images.length === 0}
           >
             <LinearGradient colors={['#6366f1', '#8b5cf6']} style={styles.scanButtonGrad}>
               {scanning ? (
@@ -755,7 +891,44 @@ export default function UdharScannerScreen() {
               )}
             </LinearGradient>
           </TouchableOpacity>
+
+          <TouchableOpacity
+            style={[styles.photoOnlyBtn, (scanning || savingPhotosOnly || images.length === 0) && { opacity: 0.45 }]}
+            onPress={handleSavePhotosOnlyPress}
+            disabled={scanning || savingPhotosOnly || images.length === 0}
+          >
+            {savingPhotosOnly ? (
+              <ActivityIndicator size="small" color="#38bdf8" />
+            ) : (
+              <>
+                <ImageIcon size={16} color="#38bdf8" />
+                <Text style={styles.photoOnlyBtnText}>
+                  {targetCustomerObj
+                    ? `Save Photo(s) Only (${targetCustomerObj.name})`
+                    : 'Pick Customer & Save Photo(s) Only'}
+                </Text>
+              </>
+            )}
+          </TouchableOpacity>
         </View>
+
+        {fallbackNotice && (
+          <View
+            style={[
+              styles.fallbackBanner,
+              fallbackNotice.type === 'saved'
+                ? styles.fallbackBannerSaved
+                : fallbackNotice.type === 'duplicate'
+                ? styles.fallbackBannerDup
+                : styles.fallbackBannerWarn,
+            ]}
+          >
+            <Text style={styles.fallbackBannerTitle}>{fallbackNotice.message}</Text>
+            {fallbackNotice.scanError && (
+              <Text style={styles.fallbackBannerSub}>Scan detail: {fallbackNotice.scanError}</Text>
+            )}
+          </View>
+        )}
 
         {/* Extracted Results */}
         {hasScanned && (
@@ -1139,12 +1312,27 @@ export default function UdharScannerScreen() {
       </Modal>
 
       {/* Customer Picker Modal */}
-      <Modal visible={custPickerTarget !== null} animationType="slide" transparent onRequestClose={() => setCustPickerTarget(null)}>
+      <Modal
+        visible={custPickerTarget !== null}
+        animationType="slide"
+        transparent
+        onRequestClose={() => {
+          setCustPickerTarget(null);
+          setPendingPhotoSavePick(false);
+          setCustSearch('');
+        }}
+      >
         <View style={styles.modalOverlay}>
           <View style={[styles.modalContent, { maxHeight: '80%' }]}>
             <View style={styles.modalHeader}>
               <Text style={styles.modalTitle}>Select Customer</Text>
-              <TouchableOpacity onPress={() => { setCustPickerTarget(null); setCustSearch(''); }}>
+              <TouchableOpacity
+                onPress={() => {
+                  setCustPickerTarget(null);
+                  setPendingPhotoSavePick(false);
+                  setCustSearch('');
+                }}
+              >
                 <X size={24} color="#fff" />
               </TouchableOpacity>
             </View>
@@ -1170,6 +1358,7 @@ export default function UdharScannerScreen() {
                     customerMatchReason: 'New Customer',
                   });
                 }
+                setPendingPhotoSavePick(false);
                 setCustPickerTarget(null);
                 setCustSearch('');
               }}
@@ -1193,6 +1382,13 @@ export default function UdharScannerScreen() {
                   onPress={() => {
                     if (custPickerTarget === 'global') {
                       setTargetCustomerId(item.id);
+                      if (pendingPhotoSavePick) {
+                        setPendingPhotoSavePick(false);
+                        setCustPickerTarget(null);
+                        setCustSearch('');
+                        runPhotoOnlySaveForCustomer(item.id, item.name);
+                        return;
+                      }
                     } else if (custPickerTarget) {
                       updateEntry(custPickerTarget, {
                         matchedCustomerId: item.id,
@@ -1423,4 +1619,24 @@ const styles = StyleSheet.create({
   },
   dupBannerTitle: { color: '#fbbf24', fontSize: 12, fontWeight: '900', marginBottom: 4 },
   dupBannerText: { color: 'rgba(255,255,255,0.85)', fontSize: 11, marginTop: 2 },
+  photoOnlyBtn: {
+    marginTop: 10,
+    height: 44,
+    borderRadius: 14,
+    backgroundColor: 'rgba(56,189,248,0.12)',
+    borderWidth: 1,
+    borderColor: 'rgba(56,189,248,0.35)',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    paddingHorizontal: 12,
+  },
+  photoOnlyBtnText: { color: '#7dd3fc', fontSize: 12, fontWeight: '800' },
+  fallbackBanner: { borderRadius: 16, padding: 14, borderWidth: 1, marginBottom: 14 },
+  fallbackBannerSaved: { backgroundColor: 'rgba(16,185,129,0.12)', borderColor: 'rgba(16,185,129,0.45)' },
+  fallbackBannerDup: { backgroundColor: 'rgba(56,189,248,0.12)', borderColor: 'rgba(56,189,248,0.45)' },
+  fallbackBannerWarn: { backgroundColor: 'rgba(245,158,11,0.14)', borderColor: 'rgba(245,158,11,0.45)' },
+  fallbackBannerTitle: { color: '#fff', fontSize: 13, fontWeight: '800' },
+  fallbackBannerSub: { color: 'rgba(255,255,255,0.7)', fontSize: 11, marginTop: 4 },
 });

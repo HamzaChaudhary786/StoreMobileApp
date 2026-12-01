@@ -3,8 +3,9 @@ import { StyleSheet, View, Text, ScrollView, TouchableOpacity, ActivityIndicator
 import { useLocalSearchParams, useRouter, useFocusEffect } from 'expo-router';
 import { api } from '../../lib/api';
 import { Colors } from '../../constants/theme';
-import { ChevronLeft, Phone, MapPin, ArrowUpRight, ArrowDownLeft, Clock, CheckCircle2, DollarSign, Plus, X, MessageSquare, Search, Package, Trash2, Edit2, ScanLine, AlertTriangle, User, Calendar, Image as ImageIcon } from 'lucide-react-native';
+import { ChevronLeft, Phone, MapPin, ArrowUpRight, ArrowDownLeft, Clock, CheckCircle2, DollarSign, Plus, X, MessageSquare, Search, Package, Trash2, Edit2, ScanLine, AlertTriangle, User, Calendar, Image as ImageIcon, Camera } from 'lucide-react-native';
 import { LinearGradient } from 'expo-linear-gradient';
+import * as ImagePicker from 'expo-image-picker';
 
 interface UdharItem {
   productId: string;
@@ -31,6 +32,7 @@ export default function CustomerDetailScreen() {
   const [activeTab, setActiveTab] = useState<'history' | 'payments' | 'photos'>('history');
   const [khataPhotos, setKhataPhotos] = useState<any[]>([]);
   const [zoomPhoto, setZoomPhoto] = useState<any | null>(null);
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
   
   // Modals
   const [payModalVisible, setPayModalVisible] = useState(false);
@@ -113,6 +115,58 @@ export default function CustomerDetailScreen() {
       Alert.alert('Error', 'Failed to load data');
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleAddDirectKhataPhoto = async (source: 'camera' | 'gallery') => {
+    if (!customerId || uploadingPhoto) return;
+    try {
+      let assets: ImagePicker.ImagePickerAsset[] = [];
+      if (source === 'camera') {
+        const perm = await ImagePicker.requestCameraPermissionsAsync();
+        if (!perm.granted) {
+          Alert.alert('Permission Required', 'Camera permission is needed to take a Khata photo.');
+          return;
+        }
+        const camRes = await ImagePicker.launchCameraAsync({
+          mediaTypes: ['images'],
+          quality: 0.65,
+          base64: true,
+        });
+        if (!camRes.canceled && camRes.assets?.length) assets = camRes.assets;
+      } else {
+        const galRes = await ImagePicker.launchImageLibraryAsync({
+          mediaTypes: ['images'],
+          allowsMultipleSelection: true,
+          selectionLimit: 5,
+          quality: 0.65,
+          base64: true,
+        });
+        if (!galRes.canceled && galRes.assets?.length) assets = galRes.assets;
+      }
+
+      const valid = assets.filter((a) => Boolean(a.base64)).slice(0, 5);
+      if (valid.length === 0) return;
+
+      setUploadingPhoto(true);
+      const res = await api.post(`/customers/${customerId}/khata-photos`, {
+        images: valid.map((a, idx) => ({
+          base64: a.base64,
+          mimeType: a.mimeType || 'image/jpeg',
+          pageLabel: `Khata Page ${khataPhotos.length + idx + 1}`,
+        })),
+      });
+      const photosRes = await api.get(`/customers/${customerId}/khata-photos`);
+      setKhataPhotos(Array.isArray(photosRes.data) ? photosRes.data : []);
+      if (Number(res.data?.savedPhotosCount || 0) > 0) {
+        Alert.alert('Saved', res.data.message || 'Khata photo(s) saved!');
+      } else {
+        Alert.alert('Already Saved', 'Yeh photo pehle se Khata mein mojood hai (duplicate skip kiya gaya).');
+      }
+    } catch (err: any) {
+      Alert.alert('Upload Failed', err?.response?.data?.message || 'Could not save Khata photo');
+    } finally {
+      setUploadingPhoto(false);
     }
   };
 
@@ -635,34 +689,59 @@ export default function CustomerDetailScreen() {
               </View>
             )
           ) : (
-            khataPhotos.length > 0 ? (
-              <View style={{ gap: 12 }}>
-                {khataPhotos.map((photo: any) => (
-                  <View key={photo.id} style={styles.photoCard}>
-                    <TouchableOpacity onPress={() => setZoomPhoto(photo)}>
-                      <Image source={{ uri: photo.imageData }} style={styles.photoThumb} resizeMode="cover" />
-                    </TouchableOpacity>
-                    <View style={styles.photoFooter}>
-                      <View>
-                        <Text style={styles.photoTitle}>{photo.pageLabel || 'Khata Book Page'}</Text>
-                        <Text style={styles.photoMeta}>
-                          {new Date(photo.createdAt).toLocaleDateString('en-PK', { day: '2-digit', month: 'short', year: 'numeric' })}
-                          {' • '}{photo._count?.transactions || 0} entries
-                        </Text>
-                      </View>
-                      <TouchableOpacity onPress={() => handleDeleteKhataPhoto(photo.id)} style={{ padding: 6 }}>
-                        <Trash2 size={18} color={Colors.dark.rose} />
+            <View style={{ gap: 12 }}>
+              <View style={styles.directPhotoActions}>
+                <TouchableOpacity
+                  style={styles.directPhotoBtn}
+                  onPress={() => handleAddDirectKhataPhoto('camera')}
+                  disabled={uploadingPhoto}
+                >
+                  <Camera size={16} color={Colors.dark.amber} />
+                  <Text style={styles.directPhotoBtnText}>
+                    {uploadingPhoto ? 'Saving...' : 'Camera Pic'}
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.directPhotoBtn, { borderColor: 'rgba(56,189,248,0.4)', backgroundColor: 'rgba(56,189,248,0.12)' }]}
+                  onPress={() => handleAddDirectKhataPhoto('gallery')}
+                  disabled={uploadingPhoto}
+                >
+                  <ImageIcon size={16} color="#38bdf8" />
+                  <Text style={[styles.directPhotoBtnText, { color: '#7dd3fc' }]}>
+                    {uploadingPhoto ? 'Saving...' : 'Gallery Pic'}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+
+              {khataPhotos.length > 0 ? (
+                <View style={{ gap: 12 }}>
+                  {khataPhotos.map((photo: any) => (
+                    <View key={photo.id} style={styles.photoCard}>
+                      <TouchableOpacity onPress={() => setZoomPhoto(photo)}>
+                        <Image source={{ uri: photo.imageData }} style={styles.photoThumb} resizeMode="cover" />
                       </TouchableOpacity>
+                      <View style={styles.photoFooter}>
+                        <View>
+                          <Text style={styles.photoTitle}>{photo.pageLabel || 'Khata Book Page'}</Text>
+                          <Text style={styles.photoMeta}>
+                            {new Date(photo.createdAt).toLocaleDateString('en-PK', { day: '2-digit', month: 'short', year: 'numeric' })}
+                            {' • '}{photo._count?.transactions || 0} entries
+                          </Text>
+                        </View>
+                        <TouchableOpacity onPress={() => handleDeleteKhataPhoto(photo.id)} style={{ padding: 6 }}>
+                          <Trash2 size={18} color={Colors.dark.rose} />
+                        </TouchableOpacity>
+                      </View>
                     </View>
-                  </View>
-                ))}
-              </View>
-            ) : (
-              <View style={styles.emptyContainer}>
-                <ImageIcon size={40} color="rgba(255,255,255,0.08)" />
-                <Text style={styles.emptyText}>No scanned Khata photos yet</Text>
-              </View>
-            )
+                  ))}
+                </View>
+              ) : (
+                <View style={styles.emptyContainer}>
+                  <ImageIcon size={40} color="rgba(255,255,255,0.08)" />
+                  <Text style={styles.emptyText}>No scanned Khata photos yet</Text>
+                </View>
+              )}
+            </View>
           )}
         </View>
       </ScrollView>
@@ -1831,5 +1910,26 @@ const styles = StyleSheet.create({
   zoomImage: {
     flex: 1,
     width: '100%',
+  },
+  directPhotoActions: {
+    flexDirection: 'row',
+    gap: 10,
+  },
+  directPhotoBtn: {
+    flex: 1,
+    height: 44,
+    borderRadius: 14,
+    backgroundColor: 'rgba(245,158,11,0.12)',
+    borderWidth: 1,
+    borderColor: 'rgba(245,158,11,0.35)',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  directPhotoBtnText: {
+    color: Colors.dark.amber,
+    fontSize: 12,
+    fontWeight: '800',
   },
 });
