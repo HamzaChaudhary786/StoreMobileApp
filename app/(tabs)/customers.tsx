@@ -24,9 +24,9 @@ export default function CustomersScreen() {
   const fetchCustomers = async () => {
     try {
       const response = await api.get('/customers');
-      setCustomers(response.data);
-    } catch (error) {
-      console.error('Failed to fetch customers', error);
+      setCustomers(Array.isArray(response.data) ? response.data : []);
+    } catch (error: any) {
+      console.error('Failed to fetch customers', error?.response?.data || error?.message);
     }
   };
 
