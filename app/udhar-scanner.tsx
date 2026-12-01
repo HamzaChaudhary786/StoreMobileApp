@@ -17,6 +17,7 @@ import {
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import * as ImagePicker from 'expo-image-picker';
+import * as SecureStore from 'expo-secure-store';
 import { LinearGradient } from 'expo-linear-gradient';
 import {
   ChevronLeft,
@@ -139,6 +140,7 @@ export default function UdharScannerScreen() {
   const [committing, setCommitting] = useState(false);
   const [entries, setEntries] = useState<any[]>([]);
   const [summaryLines, setSummaryLines] = useState<any[]>([]);
+  const [imageAnalyses, setImageAnalyses] = useState<any[]>([]);
   const [hasScanned, setHasScanned] = useState(false);
   const [reviewFilter, setReviewFilter] = useState<'all' | 'missing' | 'new_cust'>('all');
 
@@ -156,6 +158,9 @@ export default function UdharScannerScreen() {
   useEffect(() => {
     const load = async () => {
       try {
+        const storedKey = await SecureStore.getItemAsync('geminiApiKey').catch(() => null);
+        if (storedKey) setCustomApiKey(storedKey);
+
         const [statusRes, cRes] = await Promise.all([
           api.get('/customers/scanner/status').catch(() => ({ data: { configured: true } })),
           api.get('/customers'),
@@ -193,7 +198,7 @@ export default function UdharScannerScreen() {
     setTakingPhoto(true);
     try {
       const photo = await cameraRef.current.takePictureAsync({
-        quality: 0.72,
+        quality: 0.65,
         base64: true,
       });
       if (photo?.base64) {
@@ -226,7 +231,7 @@ export default function UdharScannerScreen() {
         mediaTypes: ['images'],
         allowsMultipleSelection: true,
         selectionLimit: remaining,
-        quality: 0.72,
+        quality: 0.65,
         base64: true,
       });
 
@@ -278,10 +283,16 @@ export default function UdharScannerScreen() {
 
       setEntries(res.data.entries || []);
       setSummaryLines(res.data.summaryLines || []);
+      setImageAnalyses(res.data.imageAnalyses || []);
       setHasScanned(true);
       setReviewFilter('all');
 
-      if (!res.data.entries?.length) {
+      const dupPhotos = (res.data.imageAnalyses || []).filter(
+        (a: any) => a.isExactDuplicatePhoto || a.isContentDuplicatePhoto || a.isDuplicateInBatch
+      );
+      if (dupPhotos.length > 0 && !res.data.entries?.length) {
+        Alert.alert('Duplicate Photo Detected', dupPhotos[0]?.duplicateReason || 'This photo was already uploaded to Khata.');
+      } else if (!res.data.entries?.length) {
         Alert.alert('No Entries Detected', 'Could not find readable entries. You can add a line manually.');
       }
     } catch (error: any) {
@@ -411,13 +422,25 @@ export default function UdharScannerScreen() {
     try {
       const res = await api.post(
         '/customers/scanner/commit',
-        { entries: selected, deductStock },
+        {
+          entries: selected,
+          deductStock,
+          scannedImages: images.map((img, idx) => ({
+            imageIndex: idx,
+            base64: img.base64,
+            mimeType: img.mimeType,
+          })),
+        },
         { timeout: 60000 }
       );
       const data = res.data;
       Alert.alert(
         'Saved to Khata! ✅',
-        `Added ${data.createdTransactions} Udhar entries, ${data.createdPayments} payments, ${data.createdCustomersCount} new customers.${
+        `Added ${data.createdTransactions} Udhar entries, ${data.createdPayments} payments, ${data.createdCustomersCount} new customers, ${data.savedPhotosCount || 0} Khata photo(s) saved.${
+          (data.reusedExistingPhotosCount || 0) > 0 || (data.skippedDuplicateEntriesCount || 0) > 0
+            ? `\n\n🛡 Duplicate protection skipped ${data.reusedExistingPhotosCount || 0} duplicate photo(s) & ${data.skippedDuplicateEntriesCount || 0} duplicate entry(s).`
+            : ''
+        }${
           data.missingPriceItemsCount > 0
             ? `\n\n⚠ ${data.missingPriceItemsCount} items without prices are highlighted in Khata.`
             : ''
@@ -429,6 +452,7 @@ export default function UdharScannerScreen() {
               setImages([]);
               setEntries([]);
               setSummaryLines([]);
+              setImageAnalyses([]);
               setHasScanned(false);
             },
           },
@@ -511,7 +535,11 @@ export default function UdharScannerScreen() {
             <TextInput
               style={styles.input}
               value={customApiKey}
-              onChangeText={setCustomApiKey}
+              onChangeText={(val) => {
+                setCustomApiKey(val);
+                if (val.trim()) SecureStore.setItemAsync('geminiApiKey', val.trim()).catch(() => {});
+                else SecureStore.deleteItemAsync('geminiApiKey').catch(() => {});
+              }}
               placeholder="AIzaSy..."
               placeholderTextColor="rgba(255,255,255,0.25)"
               secureTextEntry
@@ -634,6 +662,19 @@ export default function UdharScannerScreen() {
         {/* Extracted Results */}
         {hasScanned && (
           <View style={{ marginTop: 8 }}>
+            {imageAnalyses.some((a) => a.isExactDuplicatePhoto || a.isContentDuplicatePhoto || a.isDuplicateInBatch) && (
+              <View style={styles.dupBanner}>
+                <Text style={styles.dupBannerTitle}>🛡 Duplicate Photo Protection</Text>
+                {imageAnalyses
+                  .filter((a) => a.isExactDuplicatePhoto || a.isContentDuplicatePhoto || a.isDuplicateInBatch)
+                  .map((a) => (
+                    <Text key={a.imageIndex} style={styles.dupBannerText}>
+                      • Page {a.imageIndex + 1}: {a.duplicateReason}
+                    </Text>
+                  ))}
+              </View>
+            )}
+
             <View style={styles.reviewHeaderRow}>
               <Text style={styles.sectionHeading}>Extracted Entries ({entries.length})</Text>
               <TouchableOpacity style={styles.addManualChip} onPress={addManualEntry}>
@@ -1237,4 +1278,14 @@ const styles = StyleSheet.create({
   modalHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 },
   modalTitle: { color: '#fff', fontSize: 18, fontWeight: '900' },
   custPickerRow: { paddingVertical: 13, borderBottomWidth: 1, borderBottomColor: 'rgba(255,255,255,0.06)' },
+  dupBanner: {
+    backgroundColor: 'rgba(245,158,11,0.14)',
+    borderWidth: 1,
+    borderColor: '#fbbf24',
+    borderRadius: 14,
+    padding: 12,
+    marginBottom: 12,
+  },
+  dupBannerTitle: { color: '#fbbf24', fontSize: 12, fontWeight: '900', marginBottom: 4 },
+  dupBannerText: { color: 'rgba(255,255,255,0.85)', fontSize: 11, marginTop: 2 },
 });

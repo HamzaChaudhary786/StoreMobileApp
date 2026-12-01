@@ -1,9 +1,9 @@
 import React, { useState, useEffect } from 'react';
-import { StyleSheet, View, Text, ScrollView, TouchableOpacity, ActivityIndicator, Alert, Modal, TextInput, FlatList, Platform } from 'react-native';
+import { StyleSheet, View, Text, ScrollView, TouchableOpacity, ActivityIndicator, Alert, Modal, TextInput, FlatList, Platform, Image } from 'react-native';
 import { useLocalSearchParams, useRouter, useFocusEffect } from 'expo-router';
 import { api } from '../../lib/api';
 import { Colors } from '../../constants/theme';
-import { ChevronLeft, Phone, MapPin, ArrowUpRight, ArrowDownLeft, Clock, CheckCircle2, DollarSign, Plus, X, MessageSquare, Search, Package, Trash2, Edit2, ScanLine, AlertTriangle, User, Calendar } from 'lucide-react-native';
+import { ChevronLeft, Phone, MapPin, ArrowUpRight, ArrowDownLeft, Clock, CheckCircle2, DollarSign, Plus, X, MessageSquare, Search, Package, Trash2, Edit2, ScanLine, AlertTriangle, User, Calendar, Image as ImageIcon } from 'lucide-react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 
 interface UdharItem {
@@ -28,7 +28,9 @@ export default function CustomerDetailScreen() {
   const router = useRouter();
   const [customer, setCustomer] = useState<any>(null);
   const [loading, setLoading] = useState(true);
-  const [activeTab, setActiveTab] = useState<'history' | 'payments'>('history');
+  const [activeTab, setActiveTab] = useState<'history' | 'payments' | 'photos'>('history');
+  const [khataPhotos, setKhataPhotos] = useState<any[]>([]);
+  const [zoomPhoto, setZoomPhoto] = useState<any | null>(null);
   
   // Modals
   const [payModalVisible, setPayModalVisible] = useState(false);
@@ -98,18 +100,43 @@ export default function CustomerDetailScreen() {
 
   const fetchCustomerData = async () => {
     try {
-      const [custRes, prodRes] = await Promise.all([
+      const [custRes, prodRes, photosRes] = await Promise.all([
         api.get(`/customers/${customerId}`),
-        api.get('/products')
+        api.get('/products'),
+        api.get(`/customers/${customerId}/khata-photos`).catch(() => ({ data: [] }))
       ]);
       setCustomer(custRes.data);
       setProducts(prodRes.data);
+      setKhataPhotos(Array.isArray(photosRes.data) ? photosRes.data : []);
     } catch (error: any) {
       console.error('Failed to fetch data', error);
       Alert.alert('Error', 'Failed to load data');
     } finally {
       setLoading(false);
     }
+  };
+
+  const handleDeleteKhataPhoto = (photoId: string) => {
+    Alert.alert(
+      'Delete Khata Photo?',
+      'Transactions linked to this photo will remain in Khata.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete',
+          style: 'destructive',
+          onPress: async () => {
+            try {
+              await api.delete(`/customers/khata-photos/${photoId}`);
+              setKhataPhotos((prev) => prev.filter((p) => p.id !== photoId));
+              if (zoomPhoto?.id === photoId) setZoomPhoto(null);
+            } catch (err: any) {
+              Alert.alert('Error', err?.response?.data?.message || 'Failed to delete photo');
+            }
+          }
+        }
+      ]
+    );
   };
 
   useEffect(() => {
@@ -298,6 +325,19 @@ export default function CustomerDetailScreen() {
             <View style={[styles.statusBadge, { backgroundColor: 'rgba(139,92,246,0.2)' }]}>
               <Text style={[styles.statusText, { color: '#c4b5fd' }]}>SCANNED</Text>
             </View>
+          )}
+          {!!item.photoId && (
+            <TouchableOpacity
+              style={[styles.statusBadge, { backgroundColor: 'rgba(56,189,248,0.2)', flexDirection: 'row', alignItems: 'center', gap: 3 }]}
+              onPress={() => {
+                const found = khataPhotos.find((p) => p.id === item.photoId);
+                if (found) setZoomPhoto(found);
+                else setActiveTab('photos');
+              }}
+            >
+              <ImageIcon size={10} color="#38bdf8" />
+              <Text style={[styles.statusText, { color: '#38bdf8' }]}>PHOTO</Text>
+            </TouchableOpacity>
           )}
           {item.hasMissingPrice && (
             <View style={[styles.statusBadge, { backgroundColor: '#fbbf24' }]}>
@@ -542,7 +582,13 @@ export default function CustomerDetailScreen() {
             style={[styles.tab, activeTab === 'payments' && styles.activeTab]}
             onPress={() => setActiveTab('payments')}
           >
-            <Text style={[styles.tabText, activeTab === 'payments' && styles.activeTabText]}>Payment Logs</Text>
+            <Text style={[styles.tabText, activeTab === 'payments' && styles.activeTabText]}>Payments</Text>
+          </TouchableOpacity>
+          <TouchableOpacity 
+            style={[styles.tab, activeTab === 'photos' && styles.activeTab]}
+            onPress={() => setActiveTab('photos')}
+          >
+            <Text style={[styles.tabText, activeTab === 'photos' && styles.activeTabText]}>Photos ({khataPhotos.length})</Text>
           </TouchableOpacity>
         </View>
 
@@ -579,13 +625,42 @@ export default function CustomerDetailScreen() {
                 <Text style={styles.emptyText}>No udhar history found</Text>
               </View>
             )
-          ) : (
+          ) : activeTab === 'payments' ? (
             customer?.paymentLogs?.length > 0 ? (
               customer.paymentLogs.map((item: any) => renderPayment({ item }))
             ) : (
               <View style={styles.emptyContainer}>
                 <CheckCircle2 size={40} color="rgba(255,255,255,0.05)" />
                 <Text style={styles.emptyText}>No payment logs found</Text>
+              </View>
+            )
+          ) : (
+            khataPhotos.length > 0 ? (
+              <View style={{ gap: 12 }}>
+                {khataPhotos.map((photo: any) => (
+                  <View key={photo.id} style={styles.photoCard}>
+                    <TouchableOpacity onPress={() => setZoomPhoto(photo)}>
+                      <Image source={{ uri: photo.imageData }} style={styles.photoThumb} resizeMode="cover" />
+                    </TouchableOpacity>
+                    <View style={styles.photoFooter}>
+                      <View>
+                        <Text style={styles.photoTitle}>{photo.pageLabel || 'Khata Book Page'}</Text>
+                        <Text style={styles.photoMeta}>
+                          {new Date(photo.createdAt).toLocaleDateString('en-PK', { day: '2-digit', month: 'short', year: 'numeric' })}
+                          {' • '}{photo._count?.transactions || 0} entries
+                        </Text>
+                      </View>
+                      <TouchableOpacity onPress={() => handleDeleteKhataPhoto(photo.id)} style={{ padding: 6 }}>
+                        <Trash2 size={18} color={Colors.dark.rose} />
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+                ))}
+              </View>
+            ) : (
+              <View style={styles.emptyContainer}>
+                <ImageIcon size={40} color="rgba(255,255,255,0.08)" />
+                <Text style={styles.emptyText}>No scanned Khata photos yet</Text>
               </View>
             )
           )}
@@ -1064,6 +1139,33 @@ export default function CustomerDetailScreen() {
               </LinearGradient>
             </TouchableOpacity>
           </View>
+        </View>
+      </Modal>
+
+      {/* Full-Screen Khata Photo Zoom Modal */}
+      <Modal
+        visible={zoomPhoto !== null}
+        animationType="fade"
+        transparent={true}
+        onRequestClose={() => setZoomPhoto(null)}
+      >
+        <View style={styles.zoomOverlay}>
+          <View style={styles.zoomHeader}>
+            <View>
+              <Text style={{ color: '#fff', fontSize: 16, fontWeight: '900' }}>{zoomPhoto?.pageLabel || 'Khata Photo'}</Text>
+              {!!zoomPhoto?.createdAt && (
+                <Text style={{ color: 'rgba(255,255,255,0.5)', fontSize: 11 }}>
+                  {new Date(zoomPhoto.createdAt).toLocaleString('en-PK')}
+                </Text>
+              )}
+            </View>
+            <TouchableOpacity onPress={() => setZoomPhoto(null)} style={styles.zoomCloseBtn}>
+              <X size={24} color="#fff" />
+            </TouchableOpacity>
+          </View>
+          {!!zoomPhoto?.imageData && (
+            <Image source={{ uri: zoomPhoto.imageData }} style={styles.zoomImage} resizeMode="contain" />
+          )}
         </View>
       </Modal>
     </View>
@@ -1677,5 +1779,57 @@ const styles = StyleSheet.create({
     borderRadius: 14,
     padding: 12,
     marginBottom: 16,
+  },
+  photoCard: {
+    backgroundColor: 'rgba(255,255,255,0.03)',
+    borderRadius: 18,
+    overflow: 'hidden',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.08)',
+  },
+  photoThumb: {
+    width: '100%',
+    height: 190,
+    backgroundColor: '#000',
+  },
+  photoFooter: {
+    padding: 12,
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  photoTitle: {
+    color: '#fff',
+    fontSize: 13,
+    fontWeight: '800',
+  },
+  photoMeta: {
+    color: 'rgba(255,255,255,0.45)',
+    fontSize: 11,
+    marginTop: 2,
+  },
+  zoomOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.95)',
+    paddingTop: Platform.OS === 'ios' ? 54 : 30,
+  },
+  zoomHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingHorizontal: 20,
+    paddingBottom: 12,
+  },
+  zoomCloseBtn: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: 'rgba(255,255,255,0.12)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  zoomImage: {
+    flex: 1,
+    width: '100%',
   },
 });
