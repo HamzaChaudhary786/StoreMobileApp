@@ -128,6 +128,10 @@ export default function UdharScannerScreen() {
 
   const [customers, setCustomers] = useState<any[]>([]);
   const [serverConfigured, setServerConfigured] = useState(true);
+  const [maskedKey, setMaskedKey] = useState<string | null>(null);
+  const [keySource, setKeySource] = useState<'env' | 'database' | null>(null);
+  const [showApiKeyBox, setShowApiKeyBox] = useState(false);
+  const [savingKey, setSavingKey] = useState(false);
   const [customApiKey, setCustomApiKey] = useState('');
 
   const [images, setImages] = useState<MobileCapturedImage[]>([]);
@@ -155,17 +159,30 @@ export default function UdharScannerScreen() {
   const [custPickerTarget, setCustPickerTarget] = useState<'global' | string | null>(null);
   const [custSearch, setCustSearch] = useState('');
 
+  const applyServerStatus = async (statusData: any) => {
+    const configured = Boolean(statusData?.configured);
+    setServerConfigured(configured);
+    setMaskedKey(statusData?.maskedKey || null);
+    setKeySource(statusData?.source || null);
+    if (configured) {
+      setShowApiKeyBox(false);
+      setCustomApiKey('');
+      await SecureStore.deleteItemAsync('geminiApiKey').catch(() => {});
+    } else {
+      setShowApiKeyBox(true);
+      const storedKey = await SecureStore.getItemAsync('geminiApiKey').catch(() => null);
+      if (storedKey) setCustomApiKey(storedKey);
+    }
+  };
+
   useEffect(() => {
     const load = async () => {
       try {
-        const storedKey = await SecureStore.getItemAsync('geminiApiKey').catch(() => null);
-        if (storedKey) setCustomApiKey(storedKey);
-
         const [statusRes, cRes] = await Promise.all([
           api.get('/customers/scanner/status').catch(() => ({ data: { configured: true } })),
           api.get('/customers'),
         ]);
-        setServerConfigured(Boolean(statusRes.data?.configured));
+        await applyServerStatus(statusRes.data);
         setCustomers(cRes.data || []);
       } catch (err) {
         console.error('Failed to init scanner data', err);
@@ -173,6 +190,36 @@ export default function UdharScannerScreen() {
     };
     load();
   }, []);
+
+  const handleSaveApiKey = async () => {
+    const key = customApiKey.trim();
+    if (!key) {
+      Alert.alert('API Key Needed', 'Please paste your Gemini API key first.');
+      return;
+    }
+    setSavingKey(true);
+    try {
+      const res = await api.post('/customers/scanner/config', { apiKey: key });
+      await applyServerStatus(res.data);
+      Alert.alert('Saved Permanently', 'Gemini API Key saved on server! Ab Mobile aur Website dono pe bar bar nahi daalni paregi.');
+    } catch (err: any) {
+      Alert.alert('Save Failed', err?.response?.data?.message || 'Could not save Gemini API key');
+    } finally {
+      setSavingKey(false);
+    }
+  };
+
+  const handleRemoveSavedKey = async () => {
+    setSavingKey(true);
+    try {
+      const res = await api.delete('/customers/scanner/config');
+      await applyServerStatus(res.data);
+    } catch (err: any) {
+      Alert.alert('Error', err?.response?.data?.message || 'Could not remove saved key');
+    } finally {
+      setSavingKey(false);
+    }
+  };
 
   const openCameraModal = async () => {
     if (images.length >= 5) {
@@ -287,6 +334,11 @@ export default function UdharScannerScreen() {
       setHasScanned(true);
       setReviewFilter('all');
 
+      if (res.data.savedToServer) {
+        const st = await api.get('/customers/scanner/status').catch(() => null);
+        if (st?.data) await applyServerStatus(st.data);
+      }
+
       const dupPhotos = (res.data.imageAnalyses || []).filter(
         (a: any) => a.isExactDuplicatePhoto || a.isContentDuplicatePhoto || a.isDuplicateInBatch
       );
@@ -296,10 +348,13 @@ export default function UdharScannerScreen() {
         Alert.alert('No Entries Detected', 'Could not find readable entries. You can add a line manually.');
       }
     } catch (error: any) {
-      if (error?.response?.data?.code === 'GEMINI_API_KEY_MISSING') {
+      const code = error?.response?.data?.code;
+      const errMsg = String(error?.response?.data?.message || '');
+      if (code === 'GEMINI_API_KEY_MISSING' || errMsg.toLowerCase().includes('invalid gemini api key')) {
         setServerConfigured(false);
+        setShowApiKeyBox(true);
       }
-      Alert.alert('Scan Failed', error?.response?.data?.message || 'Failed to analyze Udhar book photo');
+      Alert.alert('Scan Failed', errMsg || 'Failed to analyze Udhar book photo');
     } finally {
       setScanning(false);
     }
@@ -505,6 +560,16 @@ export default function UdharScannerScreen() {
             <Text style={styles.headerTitle}>{t.title}</Text>
             <Text style={styles.headerSub}>{t.sub}</Text>
           </View>
+          <TouchableOpacity
+            style={[
+              styles.keyHeaderBtn,
+              serverConfigured ? styles.keyHeaderBtnOk : styles.keyHeaderBtnWarn,
+            ]}
+            onPress={() => setShowApiKeyBox(!showApiKeyBox)}
+          >
+            <KeyRound size={14} color={serverConfigured ? '#34d399' : '#fbbf24'} />
+          </TouchableOpacity>
+
           <View style={styles.langSwitch}>
             {(['en', 'roman', 'urdu'] as const).map((l) => (
               <TouchableOpacity
@@ -522,15 +587,26 @@ export default function UdharScannerScreen() {
       </LinearGradient>
 
       <ScrollView style={styles.scroll} contentContainerStyle={{ paddingBottom: 120 }} keyboardShouldPersistTaps="handled">
-        {/* API Key Warning if not set on backend */}
-        {!serverConfigured && (
+        {/* Persistent One-Time Gemini API Key Setup */}
+        {(!serverConfigured || showApiKeyBox) && (
           <View style={styles.apiWarningCard}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 6 }}>
-              <KeyRound size={16} color={Colors.dark.amber} />
-              <Text style={styles.apiWarningTitle}>Gemini API Key Needed</Text>
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                <KeyRound size={16} color={Colors.dark.amber} />
+                <Text style={styles.apiWarningTitle}>
+                  {serverConfigured ? 'Gemini API Key Connected ✓' : 'One-Time Gemini API Key Setup'}
+                </Text>
+              </View>
+              {serverConfigured && (
+                <TouchableOpacity onPress={() => setShowApiKeyBox(false)}>
+                  <Text style={{ color: '#fbbf24', fontSize: 12, fontWeight: '700' }}>Hide</Text>
+                </TouchableOpacity>
+              )}
             </View>
             <Text style={styles.apiWarningDesc}>
-              Add GEMINI_API_KEY to backend env vars, or paste one here for this session:
+              {serverConfigured
+                ? `Active key (${maskedKey || 'configured'}) from ${keySource === 'env' ? 'server env' : 'database'}. Only paste below if you want to update it.`
+                : 'Gemini API Key ek bar paste kar ke Save dabayein — yeh hamesha ke liye server par save ho jayegi, Mobile aur Website pe dobara nahi maangegi:'}
             </Text>
             <TextInput
               style={styles.input}
@@ -540,10 +616,32 @@ export default function UdharScannerScreen() {
                 if (val.trim()) SecureStore.setItemAsync('geminiApiKey', val.trim()).catch(() => {});
                 else SecureStore.deleteItemAsync('geminiApiKey').catch(() => {});
               }}
-              placeholder="AIzaSy..."
+              placeholder={serverConfigured ? 'New Gemini key to replace...' : 'AQ... or AIzaSy...'}
               placeholderTextColor="rgba(255,255,255,0.25)"
               secureTextEntry
             />
+            <View style={{ flexDirection: 'row', gap: 8, marginTop: 10 }}>
+              <TouchableOpacity
+                style={[styles.saveKeyBtn, (savingKey || !customApiKey.trim()) && { opacity: 0.45 }]}
+                onPress={handleSaveApiKey}
+                disabled={savingKey || !customApiKey.trim()}
+              >
+                {savingKey ? (
+                  <ActivityIndicator size="small" color="#000" />
+                ) : (
+                  <Text style={styles.saveKeyBtnText}>Ek Bar Save Karein (Permanent)</Text>
+                )}
+              </TouchableOpacity>
+              {serverConfigured && keySource === 'database' && (
+                <TouchableOpacity
+                  style={styles.clearKeyBtn}
+                  onPress={handleRemoveSavedKey}
+                  disabled={savingKey}
+                >
+                  <Text style={styles.clearKeyBtnText}>Clear</Text>
+                </TouchableOpacity>
+              )}
+            </View>
           </View>
         )}
 
@@ -1163,6 +1261,43 @@ const styles = StyleSheet.create({
   },
   apiWarningTitle: { color: '#fbbf24', fontWeight: '900', fontSize: 13 },
   apiWarningDesc: { color: 'rgba(255,255,255,0.75)', fontSize: 11, marginBottom: 8 },
+  keyHeaderBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 11,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+  },
+  keyHeaderBtnOk: {
+    backgroundColor: 'rgba(16,185,129,0.14)',
+    borderColor: 'rgba(16,185,129,0.35)',
+  },
+  keyHeaderBtnWarn: {
+    backgroundColor: 'rgba(245,158,11,0.16)',
+    borderColor: 'rgba(245,158,11,0.45)',
+  },
+  saveKeyBtn: {
+    flex: 1,
+    height: 40,
+    borderRadius: 12,
+    backgroundColor: Colors.dark.amber,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 12,
+  },
+  saveKeyBtnText: { color: '#000', fontSize: 12, fontWeight: '900' },
+  clearKeyBtn: {
+    height: 40,
+    borderRadius: 12,
+    backgroundColor: 'rgba(244,63,94,0.16)',
+    borderWidth: 1,
+    borderColor: 'rgba(244,63,94,0.35)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 14,
+  },
+  clearKeyBtnText: { color: '#fb7185', fontSize: 12, fontWeight: '800' },
   captureBtnRow: { flexDirection: 'row', gap: 10 },
   captureBtnPrimary: {
     flex: 1,
