@@ -1,21 +1,28 @@
 import axios from 'axios';
-import * as SecureStore from 'expo-secure-store';
 
 const API_URL = 'https://store-manage-backend.vercel.app/api';
 
 export const api = axios.create({
   baseURL: API_URL,
+  timeout: 30000,
 });
 
-// Request interceptor to add token automatically
-api.interceptors.request.use(async (config) => {
-  try {
-    const token = await SecureStore.getItemAsync('authToken');
-    if (token) {
-      config.headers.Authorization = `Bearer ${token}`;
-    }
-  } catch (e) {
-    console.error('Interceptor Error:', e);
+let memoryToken: string | null = null;
+
+export const setAuthToken = (token: string | null) => {
+  memoryToken = token;
+  if (token) {
+    api.defaults.headers.common['Authorization'] = `Bearer ${token}`;
+  } else {
+    delete api.defaults.headers.common['Authorization'];
+  }
+};
+
+api.interceptors.request.use((config) => {
+  if (memoryToken && !config.headers.Authorization) {
+    config.headers.Authorization = `Bearer ${memoryToken}`;
   }
   return config;
+}, (error) => {
+  return Promise.reject(error);
 });

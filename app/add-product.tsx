@@ -474,7 +474,7 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(255,255,255,0.04)',
     borderRadius: 14, borderWidth: 1,
     borderColor: 'rgba(255,255,255,0.08)',
-    height: 50, paddingHorizontal: 15,
+    height: 52, paddingHorizontal: 16,
     color: '#fff', fontSize: 15, fontWeight: '600',
     marginBottom: 0,
   },
@@ -483,7 +483,7 @@ const styles = StyleSheet.create({
   },
   inputRow: { flexDirection: 'row', gap: 10, alignItems: 'center' },
   scanBtn: {
-    width: 50, height: 50, borderRadius: 14,
+    width: 52, height: 52, borderRadius: 14,
     backgroundColor: 'rgba(245,158,11,0.1)',
     alignItems: 'center', justifyContent: 'center',
     borderWidth: 1, borderColor: 'rgba(245,158,11,0.25)',
@@ -493,7 +493,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row', flexWrap: 'wrap', gap: 8,
   },
   unitChip: {
-    paddingHorizontal: 12, paddingVertical: 8,
+    paddingHorizontal: 14, paddingVertical: 10,
     backgroundColor: 'rgba(255,255,255,0.04)',
     borderRadius: 10, borderWidth: 1,
     borderColor: 'rgba(255,255,255,0.08)',
@@ -507,7 +507,7 @@ const styles = StyleSheet.create({
   },
   unitChipTextActive: { color: '#0a0a0f' },
   chip: {
-    paddingHorizontal: 14, paddingVertical: 8,
+    paddingHorizontal: 16, paddingVertical: 10,
     backgroundColor: 'rgba(255,255,255,0.04)',
     borderRadius: 12, borderWidth: 1,
     borderColor: 'rgba(255,255,255,0.08)',
@@ -524,7 +524,7 @@ const styles = StyleSheet.create({
     borderRadius: 14, padding: 4, gap: 4,
   },
   toggleBtn: {
-    flex: 1, height: 40, alignItems: 'center',
+    flex: 1, height: 48, alignItems: 'center',
     justifyContent: 'center', borderRadius: 10,
   },
   toggleActive: { backgroundColor: Colors.dark.amber },

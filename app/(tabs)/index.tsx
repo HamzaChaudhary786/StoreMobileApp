@@ -2,14 +2,17 @@ import React, { useEffect, useState } from 'react';
 import { StyleSheet, View, Text, ScrollView, RefreshControl, TouchableOpacity, Platform } from 'react-native';
 import { api } from '../../lib/api';
 import { Colors } from '../../constants/theme';
-import { TrendingUp, Users, Package, AlertCircle, Layers, FileText, BarChart2, ChevronRight, ArrowDownLeft, ArrowUpRight, Clock, ShoppingBag, Activity as ActivityIcon } from 'lucide-react-native';
+import { TrendingUp, Users, Package, AlertCircle, Layers, FileText, BarChart2, ChevronRight, ArrowDownLeft, ArrowUpRight, Clock, ShoppingBag, Activity as ActivityIcon, CircleDollarSign, ScanLine } from 'lucide-react-native';
 import { useRouter, useFocusEffect } from 'expo-router';
 import { LinearGradient } from 'expo-linear-gradient';
 
 interface DashboardStats {
   todayRevenue: number;
+  todayCashRevenue?: number;
+  todayUdharRevenue?: number;
   todayProfit: number;
   totalUdhar: number;
+  totalStockValue?: number;
   totalProducts: number;
   lowStock: number;
   outOfStock: number;
@@ -25,6 +28,7 @@ interface DashboardStats {
 interface StatCardProps {
   title: string;
   value: string | number;
+  subText?: string;
   icon: React.ElementType;
   colors: readonly [string, string, ...string[]];
   glowColor: string;
@@ -62,7 +66,7 @@ export default function DashboardScreen() {
     fetchStats().then(() => setRefreshing(false));
   }, []);
 
-  const StatCard = ({ title, value, icon: Icon, colors, glowColor, onPress }: StatCardProps & { onPress?: () => void }) => (
+  const StatCard = ({ title, value, subText, icon: Icon, colors, glowColor, onPress }: StatCardProps & { onPress?: () => void }) => (
     <TouchableOpacity 
       style={styles.cardWrapper} 
       onPress={onPress}
@@ -73,9 +77,12 @@ export default function DashboardScreen() {
         <View style={styles.cardContent}>
           <View style={styles.cardHeader}>
             <Text style={styles.cardTitle}>{title}</Text>
-            <Icon size={18} color="rgba(255,255,255,0.6)" />
+            <Icon size={20} color="rgba(255,255,255,0.7)" />
           </View>
-          <Text style={styles.cardValue}>{value}</Text>
+          <View style={{ marginTop: 8 }}>
+            <Text style={styles.cardValue}>{value}</Text>
+            {!!subText && <Text style={styles.cardSubText}>{subText}</Text>}
+          </View>
         </View>
         <View style={[styles.cardGlow, { backgroundColor: glowColor }]} />
       </LinearGradient>
@@ -133,45 +140,69 @@ export default function DashboardScreen() {
         </TouchableOpacity>
 
         <Text style={styles.sectionTitle}>Overview</Text>
-        <View style={styles.grid}>
-          <View style={styles.gridRow}>
-            <StatCard
-              title="Today's Revenue"
-              value={`₨${(stats?.todayRevenue || 0).toLocaleString()}`}
-              icon={TrendingUp}
-              colors={['#f59e0b', '#b45309']}
-              glowColor="rgba(245,158,11,0.2)"
-            />
-            <StatCard
-              title="Today's Profit"
-              value={`₨${(stats?.todayProfit || 0).toLocaleString()}`}
-              icon={TrendingUp}
-              colors={['#10b981', '#065f46']}
-              glowColor="rgba(16,185,129,0.2)"
-            />
-          </View>
-          <View style={styles.gridRow}>
-            <StatCard
-              title="Out of Stock"
-              value={stats?.outOfStock || '0'}
-              icon={Package}
-              colors={['#6366f1', '#3730a3']}
-              glowColor="rgba(99,102,241,0.2)"
-              onPress={() => router.push('/out-of-stock' as any)}
-            />
-            <StatCard
-              title="Low Stock"
-              value={stats?.lowStock || '0'}
-              icon={AlertCircle}
-              colors={['#f43f5e', '#9f1239']}
-              glowColor="rgba(244,63,94,0.2)"
-              onPress={() => router.push('/low-stock' as any)}
-            />
-          </View>
+        <View style={styles.singleColumnGrid}>
+          <StatCard
+            title="Today's Total Sale (Cash + Udhar)"
+            value={`₨${(stats?.todayRevenue || 0).toLocaleString()}`}
+            subText={`Cash: ₨${(stats?.todayCashRevenue || 0).toLocaleString()}  •  Udhar: ₨${(stats?.todayUdharRevenue || 0).toLocaleString()}`}
+            icon={TrendingUp}
+            colors={['#f59e0b', '#b45309']}
+            glowColor="rgba(245,158,11,0.2)"
+          />
+          <StatCard
+            title="Today's Net Profit"
+            value={`₨${(stats?.todayProfit || 0).toLocaleString()}`}
+            icon={TrendingUp}
+            colors={['#10b981', '#065f46']}
+            glowColor="rgba(16,185,129,0.2)"
+          />
+          <StatCard
+            title="Total Stock Value"
+            value={`₨${(stats?.totalStockValue || 0).toLocaleString()}`}
+            icon={CircleDollarSign}
+            colors={['#8b5cf6', '#5b21b6']}
+            glowColor="rgba(139,92,246,0.2)"
+            onPress={() => router.push('/stock' as any)}
+          />
+          <StatCard
+            title="Out of Stock Items"
+            value={stats?.outOfStock || '0'}
+            icon={Package}
+            colors={['#6366f1', '#3730a3']}
+            glowColor="rgba(99,102,241,0.2)"
+            onPress={() => router.push('/out-of-stock' as any)}
+          />
+          <StatCard
+            title="Low Stock Warning"
+            value={stats?.lowStock || '0'}
+            icon={AlertCircle}
+            colors={['#f43f5e', '#9f1239']}
+            glowColor="rgba(244,63,94,0.2)"
+            onPress={() => router.push('/low-stock' as any)}
+          />
+          <StatCard
+            title="Total Products Registered"
+            value={stats?.totalProducts || '0'}
+            icon={Layers}
+            colors={['#06b6d4', '#0e7490']}
+            glowColor="rgba(6,182,212,0.2)"
+            onPress={() => router.push('/(tabs)/inventory' as any)}
+          />
         </View>
 
         <Text style={[styles.sectionTitle, { marginTop: 30 }]}>Quick Actions</Text>
         <View style={styles.actionGrid}>
+          <TouchableOpacity style={styles.actionCard} onPress={() => router.push('/udhar-scanner' as any)}>
+            <LinearGradient colors={['rgba(245,158,11,0.22)', 'rgba(245,158,11,0.06)']} style={styles.actionIcon}>
+              <ScanLine size={22} color={Colors.dark.amber} />
+            </LinearGradient>
+            <View style={styles.actionInfo}>
+              <Text style={styles.actionTitle}>Scan Udhar Book</Text>
+              <Text style={styles.actionDesc}>Urdu / Roman / EN AI OCR</Text>
+            </View>
+            <ChevronRight size={20} color="rgba(255,255,255,0.1)" />
+          </TouchableOpacity>
+
           <TouchableOpacity style={styles.actionCard} onPress={() => router.push('/(tabs)/customers')}>
             <LinearGradient colors={['rgba(244,63,94,0.15)', 'rgba(244,63,94,0.05)']} style={styles.actionIcon}>
               <Users size={22} color={Colors.dark.rose} />
@@ -438,17 +469,19 @@ const styles = StyleSheet.create({
   grid: {
     gap: 15,
   },
+  singleColumnGrid: {
+    gap: 12,
+  },
   gridRow: {
     flexDirection: 'row',
     gap: 15,
   },
   cardWrapper: {
-    flex: 1,
+    width: '100%',
   },
   card: {
-    flex: 1,
     borderRadius: 24,
-    height: 120,
+    minHeight: 110,
     padding: 20,
     overflow: 'hidden',
   },
@@ -470,9 +503,15 @@ const styles = StyleSheet.create({
     letterSpacing: 0.5,
   },
   cardValue: {
-    fontSize: 22,
+    fontSize: 24,
     fontWeight: '900',
     color: '#fff',
+  },
+  cardSubText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: 'rgba(255,255,255,0.85)',
+    marginTop: 4,
   },
   cardGlow: {
     position: 'absolute',

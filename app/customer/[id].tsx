@@ -1,9 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import { StyleSheet, View, Text, ScrollView, TouchableOpacity, ActivityIndicator, Alert, Modal, TextInput, FlatList, Platform } from 'react-native';
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useLocalSearchParams, useRouter, useFocusEffect } from 'expo-router';
 import { api } from '../../lib/api';
 import { Colors } from '../../constants/theme';
-import { ChevronLeft, Phone, MapPin, ArrowUpRight, ArrowDownLeft, Clock, CheckCircle2, DollarSign, Plus, X, MessageSquare, Search, Package, Trash2, Edit2 } from 'lucide-react-native';
+import { ChevronLeft, Phone, MapPin, ArrowUpRight, ArrowDownLeft, Clock, CheckCircle2, DollarSign, Plus, X, MessageSquare, Search, Package, Trash2, Edit2, ScanLine, AlertTriangle, User, Calendar } from 'lucide-react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 
 interface UdharItem {
@@ -40,6 +40,10 @@ export default function CustomerDetailScreen() {
   const [deleteModalVisible, setDeleteModalVisible] = useState(false);
   const [editModalVisible, setEditModalVisible] = useState(false);
   const [editForm, setEditForm] = useState({ name: '', phone: '', address: '' });
+  const [historyFilter, setHistoryFilter] = useState<'all' | 'missing_price'>('all');
+  const [priceEditItem, setPriceEditItem] = useState<any | null>(null);
+  const [priceInput, setPriceInput] = useState('');
+  const [savingPrice, setSavingPrice] = useState(false);
 
   // Udhar Form State
   const [products, setProducts] = useState<any[]>([]);
@@ -113,6 +117,38 @@ export default function CustomerDetailScreen() {
       fetchCustomerData();
     }
   }, [customerId]);
+
+  useFocusEffect(
+    React.useCallback(() => {
+      if (customerId) {
+        fetchCustomerData();
+      }
+    }, [customerId])
+  );
+
+  const handleSaveMissingPrice = async (overrideAmount?: number) => {
+    if (!priceEditItem) return;
+    const raw = overrideAmount !== undefined ? String(overrideAmount) : priceInput;
+    const val = parseFloat(raw);
+    if (Number.isNaN(val) || val <= 0) {
+      Alert.alert('Invalid Price', 'Please enter a valid price greater than 0');
+      return;
+    }
+    setSavingPrice(true);
+    try {
+      await api.patch(`/customers/transaction-item/${priceEditItem.id}/price`, {
+        totalPrice: val,
+      });
+      Alert.alert('Price Saved', `Price ₨${val} added and balance updated!`);
+      setPriceEditItem(null);
+      setPriceInput('');
+      fetchCustomerData();
+    } catch (error: any) {
+      Alert.alert('Error', error.response?.data?.message || 'Failed to update price');
+    } finally {
+      setSavingPrice(false);
+    }
+  };
 
   const handlePayment = async () => {
     if (!payAmount || isNaN(Number(payAmount))) {
@@ -235,36 +271,94 @@ export default function CustomerDetailScreen() {
   }
 
   const renderTransaction = ({ item }: { item: any }) => (
-    <View style={styles.historyCard} key={item.id}>
+    <View
+      style={[
+        styles.historyCard,
+        item.hasMissingPrice && { borderColor: '#fbbf24', borderWidth: 1.5, backgroundColor: 'rgba(245,158,11,0.06)' },
+      ]}
+      key={item.id}
+    >
       <View style={styles.historyTop}>
-        <View style={styles.historyTypeRow}>
+        <View style={[styles.historyTypeRow, { flexWrap: 'wrap', flex: 1, marginRight: 8 }]}>
+          <View style={styles.datePill}>
+            <Calendar size={11} color="#818cf8" />
+            <Text style={styles.datePillText}>
+              {(item.transactionDate || item.createdAt)
+                ? new Date(item.transactionDate || item.createdAt).toLocaleDateString('en-PK', { day: '2-digit', month: 'short', year: 'numeric' })
+                : '---'}
+            </Text>
+          </View>
+          {!!item.takenBy && (
+            <View style={styles.takenByBadge}>
+              <User size={11} color="#38bdf8" />
+              <Text style={styles.takenByText}>{item.takenBy}</Text>
+            </View>
+          )}
+          {item.source === 'SCANNER' && (
+            <View style={[styles.statusBadge, { backgroundColor: 'rgba(139,92,246,0.2)' }]}>
+              <Text style={[styles.statusText, { color: '#c4b5fd' }]}>SCANNED</Text>
+            </View>
+          )}
+          {item.hasMissingPrice && (
+            <View style={[styles.statusBadge, { backgroundColor: '#fbbf24' }]}>
+              <Text style={[styles.statusText, { color: '#000' }]}>PRICE MISSING</Text>
+            </View>
+          )}
           <View style={[styles.statusBadge, { backgroundColor: item.isPaid ? 'rgba(16,185,129,0.1)' : 'rgba(244,63,94,0.1)' }]}>
             <Text style={[styles.statusText, { color: item.isPaid ? '#10b981' : '#fb7185' }]}>
               {item.isPaid ? 'PAID' : 'UNPAID'}
             </Text>
           </View>
-          <Text style={styles.historyDate}>
-            {item.createdAt ? new Date(item.createdAt).toLocaleDateString('en-PK', { day: '2-digit', month: 'short' }) : '---'}
-          </Text>
         </View>
-        <Text style={styles.historyAmount}>₨{(item.totalAmount || 0).toFixed(0)}</Text>
+        <Text style={[styles.historyAmount, item.hasMissingPrice ? { color: '#fbbf24' } : { color: '#fff' }]}>
+          ₨{(item.totalAmount || 0).toFixed(0)}{item.hasMissingPrice ? '+' : ''}
+        </Text>
       </View>
 
       {item.items && item.items.length > 0 ? (
         <View style={styles.itemsList}>
-          {item.items.map((i: any, idx: number) => (
-            <View key={idx} style={styles.itemRow}>
-              <Text style={styles.itemName}>{i.product?.name || 'Unknown Product'}</Text>
-              <Text style={styles.itemDetails}>{i.quantity || 0} {i.product?.unit || 'pcs'} × ₨{i.priceAtTime || 0}</Text>
-            </View>
-          ))}
+          {item.items.map((i: any, idx: number) => {
+            const label = i.product?.name || i.itemName || 'Manual Item';
+            const unit = i.product?.unit || i.unit || 'pcs';
+            const lineTotal = i.totalPrice ?? (i.quantity * i.priceAtTime);
+            return (
+              <View
+                key={i.id || idx}
+                style={[
+                  styles.itemRow,
+                  i.isPriceMissing && styles.itemRowMissing,
+                ]}
+              >
+                <View style={{ flex: 1, marginRight: 8 }}>
+                  <Text style={[styles.itemName, i.isPriceMissing && { color: '#fef08a' }]}>{label}</Text>
+                  <Text style={styles.itemDetails}>
+                    {i.quantity || 0} {unit}
+                    {!i.isPriceMissing && i.totalPrice !== null ? ` × ₨${Number(i.priceAtTime || 0).toFixed(0)} = ₨${Number(lineTotal || 0).toFixed(0)}` : ''}
+                    {i.totalPrice === null && !i.isPriceMissing ? ' (Included in bill total)' : ''}
+                  </Text>
+                </View>
+                {i.isPriceMissing && (
+                  <TouchableOpacity
+                    style={styles.addPricePill}
+                    onPress={() => {
+                      setPriceEditItem(i);
+                      setPriceInput('');
+                    }}
+                  >
+                    <AlertTriangle size={11} color="#000" />
+                    <Text style={styles.addPricePillText}>Add Price</Text>
+                  </TouchableOpacity>
+                )}
+              </View>
+            );
+          })}
         </View>
       ) : (
         <Text style={styles.historyTitle}>{item.description || 'Udhar Purchase'}</Text>
       )}
 
       <View style={styles.actionRow}>
-        {!item.isPaid && (
+        {!item.isPaid && !item.hasMissingPrice && (
           <TouchableOpacity 
             style={[styles.miniActionBtn, { backgroundColor: 'rgba(16,185,129,0.1)' }]}
             onPress={() => handlePaySpecificTransaction(item)}
@@ -306,6 +400,10 @@ export default function CustomerDetailScreen() {
   };
 
   const handlePaySpecificTransaction = (transaction: any) => {
+    if (transaction.hasMissingPrice) {
+      Alert.alert("Missing Price", "Please add the missing item prices before marking this entry as paid.");
+      return;
+    }
     Alert.alert(
       "Confirm Payment",
       `Mark this transaction of ₨${transaction.totalAmount} as paid? This will decrement the customer's balance.`,
@@ -421,6 +519,14 @@ export default function CustomerDetailScreen() {
               <ArrowDownLeft size={18} color="#10b981" />
               <Text style={[styles.actionBtnText, { color: '#10b981' }]}>Mark Paid</Text>
             </TouchableOpacity>
+
+            <TouchableOpacity 
+              style={[styles.actionBtnExtended, { backgroundColor: 'rgba(245,158,11,0.15)', borderWidth: 1, borderColor: 'rgba(245,158,11,0.3)' }]}
+              onPress={() => router.push({ pathname: '/udhar-scanner', params: { customerId: customerId || '', customerName: customer?.name || '' } } as any)}
+            >
+              <ScanLine size={18} color={Colors.dark.amber} />
+              <Text style={[styles.actionBtnText, { color: Colors.dark.amber }]}>Scan</Text>
+            </TouchableOpacity>
           </View>
         </LinearGradient>
 
@@ -440,10 +546,33 @@ export default function CustomerDetailScreen() {
           </TouchableOpacity>
         </View>
 
+        {activeTab === 'history' && (
+          <View style={styles.historyFilterRow}>
+            <TouchableOpacity
+              style={[styles.historyFilterChip, historyFilter === 'all' && styles.historyFilterChipActive]}
+              onPress={() => setHistoryFilter('all')}
+            >
+              <Text style={[styles.historyFilterText, historyFilter === 'all' && { color: '#000' }]}>
+                All ({customer?.udharTransactions?.length || 0})
+              </Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[styles.historyFilterChip, historyFilter === 'missing_price' && styles.historyFilterChipAmber]}
+              onPress={() => setHistoryFilter('missing_price')}
+            >
+              <Text style={[styles.historyFilterText, historyFilter === 'missing_price' && { color: '#000' }]}>
+                ⚠ Missing Price ({customer?.udharTransactions?.filter((tx: any) => tx.hasMissingPrice).length || 0})
+              </Text>
+            </TouchableOpacity>
+          </View>
+        )}
+
         <View style={styles.listSection}>
           {activeTab === 'history' ? (
-            customer?.udharTransactions?.length > 0 ? (
-              customer.udharTransactions.map((item: any) => renderTransaction({ item }))
+            customer?.udharTransactions?.filter((tx: any) => historyFilter === 'all' || tx.hasMissingPrice)?.length > 0 ? (
+              customer.udharTransactions
+                .filter((tx: any) => historyFilter === 'all' || tx.hasMissingPrice)
+                .map((item: any) => renderTransaction({ item }))
             ) : (
               <View style={styles.emptyContainer}>
                 <MessageSquare size={40} color="rgba(255,255,255,0.05)" />
@@ -875,6 +1004,65 @@ export default function CustomerDetailScreen() {
                 </LinearGradient>
               </TouchableOpacity>
             </ScrollView>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Fill Missing Price Modal */}
+      <Modal
+        visible={priceEditItem !== null}
+        animationType="slide"
+        transparent={true}
+        onRequestClose={() => setPriceEditItem(null)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalContent}>
+            <View style={styles.modalHeader}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.modalTitle}>Add Missing Price</Text>
+                <Text style={styles.modalSubTitle}>
+                  {priceEditItem?.product?.name || priceEditItem?.itemName || 'Manual Item'} ({priceEditItem?.quantity} {priceEditItem?.product?.unit || priceEditItem?.unit || 'pcs'})
+                </Text>
+              </View>
+              <TouchableOpacity onPress={() => setPriceEditItem(null)}>
+                <X size={24} color="#fff" />
+              </TouchableOpacity>
+            </View>
+
+            {priceEditItem?.product?.salePrice > 0 && (
+              <TouchableOpacity
+                style={styles.catalogHintBox}
+                onPress={() => handleSaveMissingPrice(Number((priceEditItem.quantity * priceEditItem.product.salePrice).toFixed(0)))}
+              >
+                <Package size={16} color="#fbbf24" />
+                <Text style={{ color: '#fbbf24', fontWeight: '800', fontSize: 13 }}>
+                  Use Catalog Rate: ₨{Number((priceEditItem.quantity * priceEditItem.product.salePrice).toFixed(0))}
+                </Text>
+              </TouchableOpacity>
+            )}
+
+            <View style={styles.inputGroup}>
+              <Text style={styles.inputLabel}>Total Price (₨) *</Text>
+              <TextInput
+                style={[styles.modalInput, { borderColor: '#fbbf24' }]}
+                value={priceInput}
+                onChangeText={setPriceInput}
+                placeholder="Enter amount in Rs."
+                placeholderTextColor="rgba(255,255,255,0.25)"
+                keyboardType="numeric"
+                autoFocus
+              />
+            </View>
+
+            <TouchableOpacity
+              style={styles.confirmBtn}
+              onPress={() => handleSaveMissingPrice()}
+              disabled={savingPrice}
+            >
+              <LinearGradient colors={['#f59e0b', '#d97706']} style={styles.confirmGradient}>
+                {savingPrice ? <ActivityIndicator color="#000" /> : <Text style={[styles.confirmText, { color: '#000' }]}>Save Price & Update Khata</Text>}
+              </LinearGradient>
+            </TouchableOpacity>
           </View>
         </View>
       </Modal>
@@ -1351,13 +1539,13 @@ const styles = StyleSheet.create({
   },
   miniActionBtn: {
     flex: 1,
-    height: 36,
-    borderRadius: 10,
+    height: 44,
+    borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',
   },
   miniActionBtnText: {
-    fontSize: 10,
+    fontSize: 11,
     fontWeight: '900',
     letterSpacing: 0.5,
   },
@@ -1384,7 +1572,7 @@ const styles = StyleSheet.create({
     top: Platform.OS === 'ios' ? 52 : 42,
   },
   headerBtn: {
-    padding: 5,
+    padding: 10,
   },
   deleteGuardBox: {
     backgroundColor: 'rgba(244,63,94,0.1)',
@@ -1406,5 +1594,88 @@ const styles = StyleSheet.create({
     fontSize: 16,
     fontWeight: '900',
     textAlign: 'center',
+  },
+  datePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 8,
+    backgroundColor: 'rgba(99,102,241,0.15)',
+  },
+  datePillText: {
+    fontSize: 10,
+    fontWeight: '800',
+    color: '#a5b4fc',
+  },
+  takenByBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 8,
+    backgroundColor: 'rgba(56,189,248,0.16)',
+  },
+  takenByText: {
+    fontSize: 10,
+    fontWeight: '800',
+    color: '#38bdf8',
+  },
+  itemRowMissing: {
+    backgroundColor: 'rgba(245,158,11,0.16)',
+    borderWidth: 1,
+    borderColor: '#fbbf24',
+    borderRadius: 10,
+    padding: 8,
+  },
+  addPricePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#fbbf24',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+  },
+  addPricePillText: {
+    color: '#000',
+    fontSize: 10,
+    fontWeight: '900',
+  },
+  historyFilterRow: {
+    flexDirection: 'row',
+    gap: 8,
+    paddingHorizontal: 20,
+    marginBottom: 14,
+  },
+  historyFilterChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 10,
+    backgroundColor: 'rgba(255,255,255,0.06)',
+  },
+  historyFilterChipActive: {
+    backgroundColor: '#fff',
+  },
+  historyFilterChipAmber: {
+    backgroundColor: '#fbbf24',
+  },
+  historyFilterText: {
+    color: 'rgba(255,255,255,0.75)',
+    fontSize: 11,
+    fontWeight: '800',
+  },
+  catalogHintBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: 'rgba(245,158,11,0.12)',
+    borderWidth: 1,
+    borderColor: 'rgba(245,158,11,0.35)',
+    borderRadius: 14,
+    padding: 12,
+    marginBottom: 16,
   },
 });

@@ -30,13 +30,15 @@ export default function LoginScreen() {
 
     setLoading(true);
     try {
-      await login(email, password);
-      router.replace('/(tabs)');
+      await login(email.trim(), password);
     } catch (error: any) {
+      console.error('Login error:', error);
       let message = 'Login failed. Please check your credentials.';
       
-      if (!error.response) {
-        message = 'Network error. Please check if the server is running and your phone is on the same Wi-Fi.';
+      if (error.code === 'ECONNABORTED' || error.message?.includes('timeout')) {
+        message = 'Connection timed out. Please check your internet connection and try again.';
+      } else if (!error.response) {
+        message = `Network error: Unable to connect to server. (${error.message || 'Check Internet Connection'})`;
       } else if (error.response.data?.message) {
         message = error.response.data.message;
       }

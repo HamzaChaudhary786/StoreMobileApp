@@ -1,6 +1,6 @@
 import React, { createContext, useState, useEffect, useContext } from 'react';
 import * as SecureStore from 'expo-secure-store';
-import { api } from '../lib/api';
+import { api, setAuthToken } from '../lib/api';
 
 interface AuthContextType {
   token: string | null;
@@ -27,6 +27,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const storedUser = await SecureStore.getItemAsync('user');
       
       if (storedToken) {
+        setAuthToken(storedToken);
         setToken(storedToken);
       }
       
@@ -43,12 +44,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const login = async (email: string, password: string) => {
     try {
       const response = await api.post('/auth/login', { email, password });
-      const { token, admin } = response.data;
+      const { token: newTok, admin } = response.data;
 
-      await SecureStore.setItemAsync('authToken', token);
+      setAuthToken(newTok);
+      await SecureStore.setItemAsync('authToken', newTok);
       await SecureStore.setItemAsync('user', JSON.stringify(admin));
 
-      setToken(token);
+      setToken(newTok);
       setUser(admin);
     } catch (error) {
       throw error;
@@ -56,6 +58,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const logout = async () => {
+    setAuthToken(null);
     await SecureStore.deleteItemAsync('authToken');
     await SecureStore.deleteItemAsync('user');
     setToken(null);

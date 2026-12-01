@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { StyleSheet, View, Text, FlatList, TextInput, RefreshControl, TouchableOpacity, Modal, ActivityIndicator, Alert, Platform } from 'react-native';
 import { api } from '../../lib/api';
 import { Colors } from '../../constants/theme';
-import { Search, User, Phone, CreditCard, Plus, X, UserPlus, TrendingDown, Users, AlertCircle, ChevronRight } from 'lucide-react-native';
+import { Search, User, Phone, CreditCard, Plus, X, UserPlus, TrendingDown, Users, AlertCircle, ChevronRight, ScanLine, AlertTriangle } from 'lucide-react-native';
 import { useRouter, useFocusEffect } from 'expo-router';
 import { LinearGradient } from 'expo-linear-gradient';
 
@@ -13,6 +13,7 @@ export default function CustomersScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const [modalVisible, setModalVisible] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [filterMode, setFilterMode] = useState<'all' | 'debtors' | 'missing_price'>('all');
 
   const [form, setForm] = useState({
     name: '',
@@ -66,6 +67,8 @@ export default function CustomersScreen() {
 
   const filteredCustomers = customers
     .filter(c => {
+      if (filterMode === 'debtors' && (c.currentBalance || 0) <= 0) return false;
+      if (filterMode === 'missing_price' && (c.missingPriceCount || 0) <= 0) return false;
       if (!search) return true;
       const searchLower = search.toLowerCase();
       const nameLower = (c.name || '').toLowerCase();
@@ -111,6 +114,12 @@ export default function CustomersScreen() {
             />
           </View>
           <TouchableOpacity 
+            style={[styles.addButton, { backgroundColor: 'rgba(99,102,241,0.16)', borderColor: 'rgba(99,102,241,0.35)' }]}
+            onPress={() => router.push('/udhar-scanner' as any)}
+          >
+            <ScanLine size={22} color="#818cf8" />
+          </TouchableOpacity>
+          <TouchableOpacity 
             style={styles.addButton}
             onPress={() => setModalVisible(true)}
           >
@@ -145,6 +154,27 @@ export default function CustomersScreen() {
             </View>
           </LinearGradient>
         </View>
+
+        <View style={styles.filterRow}>
+          {[
+            { id: 'all', label: `All (${customers.length})` },
+            { id: 'debtors', label: `Debtors (${activeDebtors})` },
+            { id: 'missing_price', label: `⚠ Missing Price (${customers.filter(c => (c.missingPriceCount || 0) > 0).length})` },
+          ].map((tab) => (
+            <TouchableOpacity
+              key={tab.id}
+              onPress={() => setFilterMode(tab.id as any)}
+              style={[
+                styles.filterChip,
+                filterMode === tab.id && (tab.id === 'missing_price' ? styles.filterChipAmber : styles.filterChipActive)
+              ]}
+            >
+              <Text style={[styles.filterChipText, filterMode === tab.id && { color: '#000' }]}>
+                {tab.label}
+              </Text>
+            </TouchableOpacity>
+          ))}
+        </View>
       </View>
 
       <FlatList
@@ -153,7 +183,7 @@ export default function CustomersScreen() {
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="#fff" />}
         renderItem={({ item }: { item: any }) => (
           <TouchableOpacity 
-            style={styles.customerCard}
+            style={[styles.customerCard, (item.missingPriceCount || 0) > 0 && { borderColor: 'rgba(251,191,36,0.55)' }]}
             onPress={() => router.push(`/customer/${item?.id}` as any)}
           >
             <View style={styles.avatarContainer}>
@@ -165,6 +195,12 @@ export default function CustomersScreen() {
                 <Phone size={14} color="rgba(255,255,255,0.4)" style={{ marginRight: 5 }} />
                 <Text style={styles.infoText}>{item.phone}</Text>
               </View>
+              {(item.missingPriceCount || 0) > 0 && (
+                <View style={styles.missingPriceBadge}>
+                  <AlertTriangle size={11} color="#000" />
+                  <Text style={styles.missingPriceBadgeText}>{item.missingPriceCount} Price Missing</Text>
+                </View>
+              )}
             </View>
             <View style={styles.balanceContainer}>
               <Text style={styles.balanceLabel}>Udhar Balance</Text>
@@ -306,13 +342,13 @@ const styles = StyleSheet.create({
   },
   searchInput: {
     flex: 1,
-    height: 46,
+    height: 50,
     color: '#fff',
-    fontSize: 14,
+    fontSize: 15,
   },
   addButton: {
-    width: 46,
-    height: 46,
+    width: 50,
+    height: 50,
     borderRadius: 16,
     backgroundColor: 'rgba(245,158,11,0.1)',
     alignItems: 'center',
@@ -411,8 +447,8 @@ const styles = StyleSheet.create({
     borderRadius: 14,
     borderWidth: 1,
     borderColor: 'rgba(255,255,255,0.08)',
-    height: 50,
-    paddingHorizontal: 15,
+    height: 52,
+    paddingHorizontal: 16,
     color: '#fff',
     fontSize: 15,
   },
@@ -439,5 +475,45 @@ const styles = StyleSheet.create({
     fontSize: 16,
     fontWeight: '700',
     marginTop: 15,
+  },
+  filterRow: {
+    flexDirection: 'row',
+    gap: 8,
+    paddingHorizontal: 20,
+    marginTop: 14,
+    flexWrap: 'wrap',
+  },
+  filterChip: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 10,
+    backgroundColor: 'rgba(255,255,255,0.06)',
+  },
+  filterChipActive: {
+    backgroundColor: '#fff',
+  },
+  filterChipAmber: {
+    backgroundColor: '#fbbf24',
+  },
+  filterChipText: {
+    color: 'rgba(255,255,255,0.75)',
+    fontSize: 11,
+    fontWeight: '800',
+  },
+  missingPriceBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    alignSelf: 'flex-start',
+    marginTop: 5,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 6,
+    backgroundColor: '#fbbf24',
+  },
+  missingPriceBadgeText: {
+    color: '#000',
+    fontSize: 10,
+    fontWeight: '900',
   },
 });

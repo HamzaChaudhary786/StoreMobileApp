@@ -12,6 +12,8 @@ export default function StockScreen() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [search, setSearch] = useState('');
+  const [restockById, setRestockById] = useState<Record<string, string>>({});
+  const [restockNoteById, setRestockNoteById] = useState<Record<string, string>>({});
 
   const fetchStock = async () => {
     try {
@@ -42,13 +44,38 @@ export default function StockScreen() {
 
   const handleUpdateStock = async (id: string, change: number) => {
     try {
-      await api.patch(`/products/${id}/stock`, { 
-        change, 
-        reason: 'MANUAL_ADJUSTMENT' 
+      await api.patch(`/products/${id}/stock`, {
+        change,
+        reason: 'MANUAL_ADJUSTMENT'
       });
       fetchStock();
     } catch (error) {
       Alert.alert('Error', 'Failed to update stock');
+    }
+  };
+
+  const QUICK_TAGS = [5, 10, 25, 35, 50, 100];
+
+  const handleCustomRestock = async (id: string, directQty?: number) => {
+    const rawQty = directQty !== undefined ? directQty : parseFloat(restockById[id] || '');
+    if (!rawQty || rawQty <= 0) {
+      Alert.alert('Enter quantity', 'Please enter a valid restock quantity greater than 0');
+      return;
+    }
+
+    try {
+      const note = (restockNoteById[id] || '').trim();
+      await api.patch(`/products/${id}/stock`, {
+        change: rawQty,
+        reason: note ? `RESTOCK (${rawQty}): ${note}` : `RESTOCK (+${rawQty})`
+      });
+
+      Alert.alert('Stock Added!', `Successfully added ${rawQty} items to stock 🎉`);
+      fetchStock();
+      setRestockById(prev => ({ ...prev, [id]: '' }));
+      setRestockNoteById(prev => ({ ...prev, [id]: '' }));
+    } catch (error: any) {
+      Alert.alert('Error', error.response?.data?.message || 'Failed to update stock');
     }
   };
 
@@ -137,6 +164,9 @@ export default function StockScreen() {
               const isOut = p.stock === 0;
               const statusColor = isOut ? Colors.dark.rose : isLow ? Colors.dark.amber : '#10b981';
               
+              const typedQty = parseFloat(restockById[p.id] || '0');
+              const predictedStock = p.stock + (isNaN(typedQty) ? 0 : typedQty);
+
               return (
                 <View key={p.id} style={styles.stockItem}>
                   <View style={styles.itemMain}>
@@ -166,14 +196,71 @@ export default function StockScreen() {
                     <TouchableOpacity onPress={() => handleUpdateStock(p.id, 1)} style={styles.adjustBtn}>
                       <ArrowUp size={16} color="rgba(255,255,255,0.5)" />
                     </TouchableOpacity>
-                    <TouchableOpacity 
-                      onPress={() => handleUpdateStock(p.id, 10)} 
+                    <TouchableOpacity
+                      onPress={() => handleCustomRestock(p.id, 10)}
                       style={styles.replenishBtn}
                     >
                       <Zap size={14} color={Colors.dark.amber} />
                       <Text style={styles.replenishText}>+10 PCS</Text>
                     </TouchableOpacity>
                   </View>
+
+                  {/* QUICK REFILL NUMBER TAGS */}
+                  <View style={styles.tagSection}>
+                    <Text style={styles.tagLabel}>QUICK REFILL TAGS</Text>
+                    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.tagRow}>
+                      {QUICK_TAGS.map((tagVal) => {
+                        const isSelected = restockById[p.id] === tagVal.toString();
+                        return (
+                          <TouchableOpacity
+                            key={tagVal}
+                            onPress={() => setRestockById(prev => ({ ...prev, [p.id]: tagVal.toString() }))}
+                            style={[styles.tagChip, isSelected && styles.tagChipActive]}
+                          >
+                            <Text style={[styles.tagChipText, isSelected && styles.tagChipTextActive]}>
+                              +{tagVal}
+                            </Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </ScrollView>
+                  </View>
+
+                  {/* NOTEPAD SECTION */}
+                  <View style={styles.noteBox}>
+                    <Text style={styles.noteLabel}>NOTEPAD / REASON</Text>
+                    <TextInput
+                      style={styles.noteInput}
+                      placeholder="e.g. Supplier delivery, restock note"
+                      placeholderTextColor="rgba(255,255,255,0.3)"
+                      value={restockNoteById[p.id] || ''}
+                      onChangeText={(value) => setRestockNoteById(prev => ({ ...prev, [p.id]: value }))}
+                    />
+                  </View>
+
+                  {/* CUSTOM REFILL INPUT & ACTION */}
+                  <View style={styles.customRestockRow}>
+                    <TextInput
+                      style={styles.customRestockInput}
+                      placeholder="Enter qty (e.g. 35)"
+                      placeholderTextColor="rgba(255,255,255,0.3)"
+                      value={restockById[p.id] || ''}
+                      onChangeText={(value) => setRestockById(prev => ({ ...prev, [p.id]: value }))}
+                      keyboardType="number-pad"
+                    />
+                    <TouchableOpacity onPress={() => handleCustomRestock(p.id)} style={styles.customRestockBtn}>
+                      <Text style={styles.customRestockText}>Refill Stock</Text>
+                    </TouchableOpacity>
+                  </View>
+
+                  {/* LIVE PREDICTION BANNER */}
+                  {typedQty > 0 && (
+                    <View style={styles.predictionBanner}>
+                      <Text style={styles.predictionText}>
+                        Preview: Current {p.stock} ➔ <Text style={{ color: '#10b981', fontWeight: '900' }}>{predictedStock} {p.unit}</Text> (+{typedQty})
+                      </Text>
+                    </View>
+                  )}
                 </View>
               );
             })}
@@ -314,6 +401,52 @@ const styles = StyleSheet.create({
     borderTopColor: 'rgba(255,255,255,0.04)',
     paddingTop: 15,
   },
+  noteBox: {
+    marginTop: 12,
+    gap: 6,
+  },
+  noteLabel: {
+    color: 'rgba(255,255,255,0.55)',
+    fontSize: 10,
+    fontWeight: '800',
+    textTransform: 'uppercase',
+  },
+  noteInput: {
+    backgroundColor: 'rgba(255,255,255,0.04)',
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    color: '#fff',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.1)',
+  },
+  customRestockRow: {
+    flexDirection: 'row',
+    gap: 10,
+    marginTop: 12,
+    alignItems: 'center',
+  },
+  customRestockInput: {
+    flex: 1,
+    height: 42,
+    backgroundColor: 'rgba(255,255,255,0.04)',
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    color: '#fff',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.1)',
+  },
+  customRestockBtn: {
+    backgroundColor: Colors.dark.amber,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    borderRadius: 12,
+  },
+  customRestockText: {
+    color: '#111827',
+    fontWeight: '800',
+    fontSize: 12,
+  },
   adjustBtn: {
     width: 40,
     height: 40,
@@ -343,5 +476,54 @@ const styles = StyleSheet.create({
     fontSize: 11,
     color: 'rgba(255,255,255,0.2)',
     fontWeight: '500',
+  },
+  tagSection: {
+    marginTop: 12,
+    gap: 6,
+  },
+  tagLabel: {
+    color: 'rgba(255,255,255,0.4)',
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 0.5,
+  },
+  tagRow: {
+    flexDirection: 'row',
+    gap: 8,
+    paddingVertical: 4,
+  },
+  tagChip: {
+    backgroundColor: 'rgba(255,255,255,0.06)',
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.1)',
+  },
+  tagChipActive: {
+    backgroundColor: 'rgba(245,158,11,0.25)',
+    borderColor: Colors.dark.amber,
+  },
+  tagChipText: {
+    color: 'rgba(255,255,255,0.7)',
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  tagChipTextActive: {
+    color: Colors.dark.amber,
+  },
+  predictionBanner: {
+    marginTop: 10,
+    backgroundColor: 'rgba(16,185,129,0.1)',
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderWidth: 1,
+    borderColor: 'rgba(16,185,129,0.25)',
+  },
+  predictionText: {
+    color: '#e5e7eb',
+    fontSize: 12,
+    fontWeight: '600',
   },
 });

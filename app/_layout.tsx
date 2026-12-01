@@ -36,6 +36,7 @@ function InitialLayout() {
       <Stack.Screen name="stock" options={{ headerShown: false }} />
       <Stack.Screen name="add-product" options={{ headerShown: false }} />
       <Stack.Screen name="product-details" options={{ headerShown: false }} />
+      <Stack.Screen name="udhar-scanner" options={{ headerShown: false }} />
       <Stack.Screen name="modal" options={{ presentation: 'modal', title: 'Modal' }} />
     </Stack>
   );

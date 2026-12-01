@@ -1,8 +1,8 @@
 import React, { useState, useEffect } from 'react';
-import { StyleSheet, View, Text, FlatList, TextInput, RefreshControl, TouchableOpacity } from 'react-native';
+import { StyleSheet, View, Text, FlatList, TextInput, RefreshControl, TouchableOpacity, Alert } from 'react-native';
 import { api } from '../../lib/api';
 import { Colors } from '../../constants/theme';
-import { Search, Package, AlertTriangle, Plus, Edit2 } from 'lucide-react-native';
+import { Search, Package, AlertTriangle, Plus, Edit2, Trash2 } from 'lucide-react-native';
 import { useRouter, useFocusEffect } from 'expo-router';
 
 export default function InventoryScreen() {
@@ -18,6 +18,29 @@ export default function InventoryScreen() {
     } catch (error) {
       console.error('Failed to fetch products', error);
     }
+  };
+
+  const handleDeleteProduct = (productId: string, productName: string) => {
+    Alert.alert(
+      'Delete Product',
+      `Are you sure you want to remove "${productName}"? This action cannot be undone.`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { 
+          text: 'Delete', 
+          style: 'destructive',
+          onPress: async () => {
+            try {
+              await api.delete(`/products/${productId}`);
+              Alert.alert('Success', 'Product deleted successfully!');
+              fetchProducts();
+            } catch (error: any) {
+              Alert.alert('Error', error.response?.data?.message || 'Failed to delete product');
+            }
+          }
+        }
+      ]
+    );
   };
 
   useEffect(() => {
@@ -126,7 +149,17 @@ export default function InventoryScreen() {
               {item.stock <= item.minStockLevel && (
                 <AlertTriangle size={18} color={Colors.dark.rose} />
               )}
-              <Edit2 size={18} color="rgba(255,255,255,0.2)" style={{ marginTop: 10 }} />
+              <Edit2 size={18} color="rgba(255,255,255,0.4)" style={{ marginTop: 6 }} />
+              <TouchableOpacity
+                onPress={(e) => {
+                  e.stopPropagation();
+                  handleDeleteProduct(item.id, item.name);
+                }}
+                style={{ marginTop: 10, padding: 8 }}
+                hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+              >
+                <Trash2 size={18} color={Colors.dark.rose} />
+              </TouchableOpacity>
             </View>
           </TouchableOpacity>
         )}

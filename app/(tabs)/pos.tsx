@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { StyleSheet, View, Text, FlatList, TextInput, TouchableOpacity, ActivityIndicator, Alert, Modal, Platform, RefreshControl } from 'react-native';
 import { api } from '../../lib/api';
 import { Colors } from '../../constants/theme';
-import { Search, Plus, Minus, Trash2, ShoppingCart, Scan, X, User, Banknote, CreditCard, ChevronRight } from 'lucide-react-native';
+import { Search, Plus, Minus, Trash2, ShoppingCart, Scan, X, User, Banknote, CreditCard, ChevronRight, CheckSquare, Square } from 'lucide-react-native';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { useFocusEffect } from 'expo-router';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -265,7 +265,12 @@ export default function POSScreen() {
           </TouchableOpacity>
           <TouchableOpacity 
             style={[styles.typeBtn, isUdhar && styles.activeUdhar]}
-            onPress={() => setIsUdhar(true)}
+            onPress={() => {
+              setIsUdhar(true);
+              if (!selectedCustomerId) {
+                setCustomerModalVisible(true);
+              }
+            }}
           >
             <CreditCard size={16} color={isUdhar ? '#fff' : 'rgba(255,255,255,0.5)'} />
             <Text style={[styles.typeText, isUdhar && styles.activeTypeText]}>Udhar Sale</Text>
@@ -425,8 +430,12 @@ export default function POSScreen() {
                   </View>
                   
                   <View style={styles.quantityControls}>
-                    <TouchableOpacity onPress={() => updateQuantity(item.id, cartItem.quantity - 1)}>
-                      <Minus size={16} color={Colors.dark.amber} />
+                    <TouchableOpacity
+                      style={styles.qtyBtn}
+                      onPress={() => updateQuantity(item.id, cartItem.quantity - 1)}
+                      hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                    >
+                      <Minus size={18} color={Colors.dark.amber} />
                     </TouchableOpacity>
                     <TextInput
                       style={styles.quantityInput}
@@ -443,8 +452,12 @@ export default function POSScreen() {
                         }
                       }}
                     />
-                    <TouchableOpacity onPress={() => updateQuantity(item.id, cartItem.quantity + 1)}>
-                      <Plus size={16} color={Colors.dark.amber} />
+                    <TouchableOpacity
+                      style={styles.qtyBtn}
+                      onPress={() => updateQuantity(item.id, cartItem.quantity + 1)}
+                      hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                    >
+                      <Plus size={18} color={Colors.dark.amber} />
                     </TouchableOpacity>
                   </View>
                   {cartItem.mode === 'price' && (
@@ -536,6 +549,45 @@ export default function POSScreen() {
 
       {cart.length > 0 && (
         <View style={styles.checkoutContainer}>
+          {/* Udhar Checkbox Toggle Row */}
+          <TouchableOpacity
+            style={[styles.udharCheckboxRow, isUdhar && styles.udharCheckboxRowActive]}
+            onPress={() => {
+              const nextVal = !isUdhar;
+              setIsUdhar(nextVal);
+              if (nextVal && !selectedCustomerId) {
+                setCustomerModalVisible(true);
+              }
+            }}
+            activeOpacity={0.8}
+          >
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 }}>
+              {isUdhar ? (
+                <CheckSquare size={22} color={Colors.dark.rose} />
+              ) : (
+                <Square size={22} color="rgba(255,255,255,0.3)" />
+              )}
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.checkboxLabel, isUdhar && { color: Colors.dark.rose }]}>
+                  Udhar Sale (Customer Credit)
+                </Text>
+                <Text style={styles.checkboxSubtext}>
+                  {isUdhar
+                    ? (selectedCustomerName ? `Assigned to: ${selectedCustomerName}` : '⚠️ Tap to select customer...')
+                    : 'Customer pays cash immediately'}
+                </Text>
+              </View>
+            </View>
+            {isUdhar && (
+              <TouchableOpacity
+                style={styles.changeCustBtn}
+                onPress={() => setCustomerModalVisible(true)}
+              >
+                <Text style={styles.changeCustText}>{selectedCustomerName ? 'Change' : 'Select'}</Text>
+              </TouchableOpacity>
+            )}
+          </TouchableOpacity>
+
           <View style={styles.discountRow}>
             <Text style={styles.discountLabel}>Discount (₨)</Text>
             <TextInput
@@ -590,7 +642,7 @@ export default function POSScreen() {
                 <>
                   <ShoppingCart size={20} color="#fff" style={{ marginRight: 10 }} />
                   <Text style={styles.checkoutText}>
-                    {isUdhar ? 'Post Udhar Sale' : 'Complete Cash Sale'}
+                    {isUdhar ? `Post Udhar Sale (${selectedCustomerName || 'Select Customer'})` : 'Complete Cash Sale'}
                   </Text>
                 </>
               )}
@@ -889,9 +941,9 @@ const styles = StyleSheet.create({
     fontWeight: '500',
   },
   addButton: {
-    width: 38,
-    height: 38,
-    borderRadius: 12,
+    width: 44,
+    height: 44,
+    borderRadius: 14,
     backgroundColor: Colors.dark.amber,
     alignItems: 'center',
     justifyContent: 'center',
@@ -899,10 +951,18 @@ const styles = StyleSheet.create({
   quantityControls: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 12,
+    gap: 8,
     backgroundColor: 'rgba(255,255,255,0.05)',
-    padding: 6,
+    padding: 4,
+    borderRadius: 12,
+  },
+  qtyBtn: {
+    width: 36,
+    height: 36,
     borderRadius: 10,
+    backgroundColor: 'rgba(245,158,11,0.15)',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   quantityText: {
     color: '#fff',
@@ -913,9 +973,10 @@ const styles = StyleSheet.create({
   },
   quantityInput: {
     color: '#fff',
-    fontSize: 14,
-    fontWeight: '700',
-    minWidth: 40,
+    fontSize: 15,
+    fontWeight: '800',
+    minWidth: 42,
+    height: 36,
     textAlign: 'center',
     padding: 0,
   },
@@ -965,6 +1026,43 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.3,
     shadowRadius: 15,
     elevation: 20,
+  },
+  udharCheckboxRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: 'rgba(255,255,255,0.03)',
+    borderRadius: 14,
+    padding: 12,
+    marginBottom: 12,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.08)',
+  },
+  udharCheckboxRowActive: {
+    backgroundColor: 'rgba(244,63,94,0.08)',
+    borderColor: 'rgba(244,63,94,0.3)',
+  },
+  checkboxLabel: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: '#fff',
+  },
+  checkboxSubtext: {
+    fontSize: 10,
+    color: 'rgba(255,255,255,0.4)',
+    fontWeight: '600',
+    marginTop: 2,
+  },
+  changeCustBtn: {
+    backgroundColor: 'rgba(244,63,94,0.15)',
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 8,
+  },
+  changeCustText: {
+    fontSize: 11,
+    fontWeight: '800',
+    color: Colors.dark.rose,
   },
   discountRow: {
     flexDirection: 'row',

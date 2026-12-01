@@ -47,31 +47,35 @@ export default function ProductDetailsScreen() {
 
   const [stockEntry, setStockEntry] = useState({ boxes: '', pieces: '' });
 
+  const productId = Array.isArray(id) ? id[0] : (id as string);
+
   useEffect(() => {
-    fetchData();
-  }, [id]);
+    if (productId) {
+      fetchData();
+    }
+  }, [productId]);
 
   const fetchData = async () => {
+    if (!productId) return;
     try {
       const [prodRes, catRes] = await Promise.all([
-        api.get(`/products/${id}`),
+        api.get(`/products/${productId}`),
         api.get('/categories')
       ]);
       const product = prodRes.data;
       
       const ppu = product.piecesPerUnit || 1;
-      const buyPricePerUnit = ppu > 1 ? product.buyPrice / ppu : product.buyPrice;
 
       setForm({
         name: product.name,
         sku: product.sku || '',
-        buyPrice: ppu > 1 ? product.buyPrice.toString() : buyPricePerUnit.toString(),
-        salePrice: product.salePrice.toString(),
-        minStockLevel: product.minStockLevel.toString(),
+        buyPrice: product.buyPrice !== undefined && product.buyPrice !== null ? product.buyPrice.toString() : '0',
+        salePrice: product.salePrice ? product.salePrice.toString() : '0',
+        minStockLevel: product.minStockLevel ? product.minStockLevel.toString() : '5',
         unit: product.unit || 'pcs',
         piecesPerUnit: ppu.toString(),
         description: product.description || '',
-        categoryId: product.categoryId,
+        categoryId: product.categoryId || '',
       });
 
       if (ppu > 1 && !WEIGHT_UNITS.includes(product.unit)) {
@@ -85,9 +89,9 @@ export default function ProductDetailsScreen() {
       }
 
       setCategories(catRes.data);
-    } catch (error) {
+    } catch (error: any) {
       console.error('Failed to fetch data', error);
-      Alert.alert('Error', 'Failed to load product details');
+      Alert.alert('Error', error.response?.data?.message || 'Failed to load product details');
     } finally {
       setLoading(false);
     }
@@ -105,10 +109,23 @@ export default function ProductDetailsScreen() {
   }, []);
 
   const handlePriceModeChange = (mode: 'single' | 'box') => {
+    if (mode === priceMode) return;
+    const currentPpu = parseInt(form.piecesPerUnit) || 1;
+    const currentBoxes = parseInt(stockEntry.boxes) || 0;
+    const currentPieces = parseFloat(stockEntry.pieces) || 0;
+    const currentTotal = priceMode === 'box' ? (currentBoxes * currentPpu) + currentPieces : currentPieces;
+
     setPriceMode(mode);
     if (mode === 'single') {
       setForm(prev => ({ ...prev, piecesPerUnit: '1' }));
-      setStockEntry(prev => ({ ...prev, boxes: '' }));
+      setStockEntry({ boxes: '', pieces: currentTotal.toString() });
+    } else {
+      const newPpu = currentPpu > 1 ? currentPpu : 12;
+      setForm(prev => ({ ...prev, piecesPerUnit: newPpu.toString() }));
+      setStockEntry({
+        boxes: Math.floor(currentTotal / newPpu).toString(),
+        pieces: (currentTotal % newPpu).toString()
+      });
     }
   };
 
@@ -116,7 +133,7 @@ export default function ProductDetailsScreen() {
   const buy = parseFloat(form.buyPrice) || 0;
   const sale = parseFloat(form.salePrice) || 0;
   const ppu = parseInt(form.piecesPerUnit) || 1;
-  const costPerPiece = priceMode === 'box' ? buy / ppu : buy;
+  const costPerPiece = priceMode === 'box' && ppu > 0 ? buy / ppu : buy;
   const profitPerPiece = sale - costPerPiece;
   const profitMargin = costPerPiece > 0 ? (profitPerPiece / costPerPiece) * 100 : 0;
 
@@ -133,22 +150,21 @@ export default function ProductDetailsScreen() {
 
     setSaving(true);
     try {
-      const finalBuyPrice = priceMode === 'box' ? buy : buy * ppu;
-      
+      const finalPpu = priceMode === 'box' ? (parseInt(form.piecesPerUnit) || 1) : 1;
       const finalStock = priceMode === 'box'
-        ? (parseInt(stockEntry.boxes) || 0) * ppu + (parseFloat(stockEntry.pieces) || 0)
+        ? (parseInt(stockEntry.boxes) || 0) * finalPpu + (parseFloat(stockEntry.pieces) || 0)
         : parseFloat(stockEntry.pieces) || 0;
 
-      await api.put(`/products/${id}`, {
+      await api.put(`/products/${productId}`, {
         name: form.name,
         sku: form.sku,
         description: form.description,
-        buyPrice: priceMode === 'box' ? buy : buy, // Box price or Single price logic correctly handled backend side? Wait, backend stores raw buyPrice.
+        buyPrice: buy,
         salePrice: sale,
         stock: finalStock,
         minStockLevel: parseFloat(form.minStockLevel) || 5,
         unit: form.unit,
-        piecesPerUnit: ppu,
+        piecesPerUnit: finalPpu,
         categoryId: form.categoryId,
       });
       Alert.alert('Success', 'Product updated successfully! 🎉');
@@ -161,6 +177,7 @@ export default function ProductDetailsScreen() {
   };
 
   const handleDelete = () => {
+    if (!productId) return;
     Alert.alert(
       'Delete Product',
       'Are you sure you want to remove this product? This action cannot be undone.',
@@ -171,10 +188,14 @@ export default function ProductDetailsScreen() {
           style: 'destructive',
           onPress: async () => {
             try {
-              await api.delete(`/products/${id}`);
+              setSaving(true);
+              await api.delete(`/products/${productId}`);
+              Alert.alert('Success', 'Product removed successfully');
               router.back();
-            } catch (error) {
-              Alert.alert('Error', 'Failed to delete product');
+            } catch (error: any) {
+              Alert.alert('Error', error.response?.data?.message || 'Failed to delete product');
+            } finally {
+              setSaving(false);
             }
           }
         }
@@ -543,7 +564,7 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(255,255,255,0.04)',
     borderRadius: 14, borderWidth: 1,
     borderColor: 'rgba(255,255,255,0.08)',
-    height: 50, paddingHorizontal: 15,
+    height: 52, paddingHorizontal: 16,
     color: '#fff', fontSize: 15, fontWeight: '600',
     marginBottom: 0,
   },
@@ -552,7 +573,7 @@ const styles = StyleSheet.create({
   },
   inputRow: { flexDirection: 'row', gap: 10, alignItems: 'center' },
   scanBtn: {
-    width: 50, height: 50, borderRadius: 14,
+    width: 52, height: 52, borderRadius: 14,
     backgroundColor: 'rgba(245,158,11,0.1)',
     alignItems: 'center', justifyContent: 'center',
     borderWidth: 1, borderColor: 'rgba(245,158,11,0.25)',
@@ -562,7 +583,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row', flexWrap: 'wrap', gap: 8,
   },
   unitChip: {
-    paddingHorizontal: 12, paddingVertical: 8,
+    paddingHorizontal: 14, paddingVertical: 10,
     backgroundColor: 'rgba(255,255,255,0.04)',
     borderRadius: 10, borderWidth: 1,
     borderColor: 'rgba(255,255,255,0.08)',
@@ -576,7 +597,7 @@ const styles = StyleSheet.create({
   },
   unitChipTextActive: { color: '#0a0a0f' },
   chip: {
-    paddingHorizontal: 14, paddingVertical: 8,
+    paddingHorizontal: 16, paddingVertical: 10,
     backgroundColor: 'rgba(255,255,255,0.04)',
     borderRadius: 12, borderWidth: 1,
     borderColor: 'rgba(255,255,255,0.08)',
@@ -593,7 +614,7 @@ const styles = StyleSheet.create({
     borderRadius: 14, padding: 4, gap: 4,
   },
   toggleBtn: {
-    flex: 1, height: 40, alignItems: 'center',
+    flex: 1, height: 48, alignItems: 'center',
     justifyContent: 'center', borderRadius: 10,
   },
   toggleActive: { backgroundColor: Colors.dark.amber },
