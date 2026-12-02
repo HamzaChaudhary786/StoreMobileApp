@@ -433,7 +433,7 @@ export default function CustomerDetailScreen() {
       {item.items && item.items.length > 0 ? (
         <View style={styles.itemsList}>
           {item.items.map((i: any, idx: number) => {
-            const label = i.product?.name || i.itemName || 'Manual Item';
+            const label = i.itemName || i.product?.name || 'Manual Item';
             const unit = i.product?.unit || i.unit || 'pcs';
             const lineTotal = i.totalPrice ?? (i.quantity * i.priceAtTime);
             return (
@@ -1243,7 +1243,7 @@ export default function CustomerDetailScreen() {
               <View style={{ flex: 1 }}>
                 <Text style={styles.modalTitle}>Add Missing Price</Text>
                 <Text style={styles.modalSubTitle}>
-                  {priceEditItem?.product?.name || priceEditItem?.itemName || 'Manual Item'} ({priceEditItem?.quantity} {priceEditItem?.product?.unit || priceEditItem?.unit || 'pcs'})
+                  {priceEditItem?.itemName || priceEditItem?.product?.name || 'Manual Item'} ({priceEditItem?.quantity} {priceEditItem?.product?.unit || priceEditItem?.unit || 'pcs'})
                 </Text>
               </View>
               <TouchableOpacity onPress={() => setPriceEditItem(null)}>

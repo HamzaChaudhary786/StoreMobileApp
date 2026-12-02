@@ -1515,6 +1515,27 @@ export default function UdharScannerScreen() {
                             placeholderTextColor="rgba(255,255,255,0.25)"
                           />
 
+                          {!!item.matchedProductId && (
+                            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 6, paddingHorizontal: 10, paddingVertical: 5, borderRadius: 10, backgroundColor: 'rgba(16,185,129,0.12)', borderWidth: 1, borderColor: 'rgba(16,185,129,0.3)' }}>
+                              <Text style={{ color: '#6ee7b7', fontSize: 11, fontWeight: '700', flex: 1 }} numberOfLines={1}>
+                                📦 Stock Linked: {item.matchedProductName}
+                              </Text>
+                              <TouchableOpacity
+                                onPress={() =>
+                                  updateItem(entry.tempId, item.tempId, {
+                                    matchedProductId: null,
+                                    matchedProductName: null,
+                                    matchedProductSalePrice: null,
+                                    suggestedPrice: null,
+                                  })
+                                }
+                                style={{ paddingHorizontal: 8, paddingVertical: 2, borderRadius: 6, backgroundColor: 'rgba(244,63,94,0.2)' }}
+                              >
+                                <Text style={{ color: '#fda4af', fontSize: 10, fontWeight: '900' }}>✕ Unlink</Text>
+                              </TouchableOpacity>
+                            </View>
+                          )}
+
                           <View style={{ flexDirection: 'row', gap: 8, marginTop: 8 }}>
                             <View style={{ flex: 1 }}>
                               <Text style={styles.fieldLabel}>Qty</Text>
