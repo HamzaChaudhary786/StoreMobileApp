@@ -87,14 +87,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const login = async (email: string, password: string) => {
     const response = await api.post('/auth/login', { email, password });
-    const { access_token, user: userData } = response.data;
+    const accessToken = response.data?.token || response.data?.access_token;
+    const userData = response.data?.admin || response.data?.user;
+
+    if (!accessToken || !userData) {
+      throw new Error('Invalid login response from server.');
+    }
 
     if (userData?.role && userData.role !== 'ADMIN') {
       throw new Error('Admin privileges required for Store Management.');
     }
 
     await Promise.all([
-      AsyncStorage.setItem('token', access_token),
+      AsyncStorage.setItem('token', accessToken),
       AsyncStorage.setItem('user', JSON.stringify(userData)),
     ]);
 
