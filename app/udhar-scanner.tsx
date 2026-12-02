@@ -69,6 +69,13 @@ const LABELS: Record<LangMode, Record<string, string>> = {
     enterPricePh: 'Blank (Tap to fill or save highlighted)',
     useCatalog: 'Use Catalog',
     newCust: 'New Customer',
+    modeExisting: 'Existing',
+    modeNew: '1 New Cust',
+    modeAuto: 'Auto-Detect',
+    newCustPh: 'Enter name ONCE (applies to all pages)...',
+    newPhonePh: 'Phone (optional)',
+    applyAllLabel: 'All Entries = 1 Customer',
+    applyAllBtn: 'Apply to All',
   },
   roman: {
     title: 'Udhar Book Scanner',
@@ -91,6 +98,13 @@ const LABELS: Record<LangMode, Record<string, string>> = {
     enterPricePh: 'Khali — baad mein bhi daal sakte hain',
     useCatalog: 'Catalog Rate',
     newCust: 'Naya Customer',
+    modeExisting: 'Purana',
+    modeNew: '1 Naya Cust',
+    modeAuto: 'Khud Pehchano',
+    newCustPh: 'Naam EK BAAR likhein (sab pages par lagega)...',
+    newPhonePh: 'Phone (optional)',
+    applyAllLabel: 'Sab Entries = 1 Customer',
+    applyAllBtn: 'Sab Par Lagayen',
   },
   urdu: {
     title: 'ادھار بک سکینر',
@@ -113,6 +127,13 @@ const LABELS: Record<LangMode, Record<string, string>> = {
     enterPricePh: 'خالی — بعد میں بھی لکھ سکتے ہیں',
     useCatalog: 'کیٹلاگ ریٹ',
     newCust: 'نیا گاہک',
+    modeExisting: 'موجودہ',
+    modeNew: '1 نیا گاہک',
+    modeAuto: 'خود پہچانیں',
+    newCustPh: 'نام ایک بار لکھیں (تمام صفحات پر لاگو ہوگا)...',
+    newPhonePh: 'فون (اختیاری)',
+    applyAllLabel: 'تمام اندراجات = 1 گاہک',
+    applyAllBtn: 'سب پر لگائیں',
   },
 };
 
@@ -141,7 +162,15 @@ export default function UdharScannerScreen() {
 
   const [images, setImages] = useState<MobileCapturedImage[]>([]);
   const [aiSnapshot, setAiSnapshot] = useState<any>(null);
+  const [customerLockMode, setCustomerLockMode] = useState<'auto' | 'existing' | 'new'>(() =>
+    initialCustomerId ? 'existing' : 'auto'
+  );
   const [targetCustomerId, setTargetCustomerId] = useState<string>(initialCustomerId);
+  const [customCustomerName, setCustomCustomerName] = useState('');
+  const [customCustomerPhone, setCustomCustomerPhone] = useState('');
+  const [bulkTargetId, setBulkTargetId] = useState<string>(initialCustomerId || '__NEW__');
+  const [bulkNewName, setBulkNewName] = useState('');
+  const [bulkNewPhone, setBulkNewPhone] = useState('');
   const [defaultDate, setDefaultDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
   const [languageHint, setLanguageHint] = useState<'auto' | 'urdu' | 'roman' | 'english'>('auto');
   const [deductStock, setDeductStock] = useState(false);
@@ -168,8 +197,8 @@ export default function UdharScannerScreen() {
   const [takingPhoto, setTakingPhoto] = useState(false);
   const cameraRef = useRef<CameraView | null>(null);
 
-  // Customer Picker Modal (either for targetCustomer or specific entry)
-  const [custPickerTarget, setCustPickerTarget] = useState<'global' | string | null>(null);
+  // Customer Picker Modal (either for targetCustomer, bulk apply_all, or specific entry)
+  const [custPickerTarget, setCustPickerTarget] = useState<'global' | 'apply_all' | string | null>(null);
   const [custSearch, setCustSearch] = useState('');
 
   const applyServerStatus = async (statusData: any) => {
@@ -404,15 +433,27 @@ export default function UdharScannerScreen() {
       Alert.alert('No Photo', 'Please capture or upload at least one photo first.');
       return;
     }
+    if (customerLockMode === 'new' && !customCustomerName.trim()) {
+      Alert.alert('Customer Name Needed', 'Please enter customer name once at the top.');
+      return;
+    }
+    if (customerLockMode === 'existing' && !targetCustomerId) {
+      Alert.alert('Select Customer', 'Please select an existing customer or switch Customer Mode.');
+      return;
+    }
+
+    const effectiveTargetId = customerLockMode === 'existing' ? targetCustomerId : '';
+    const effectiveNewName = customerLockMode === 'new' ? customCustomerName.trim() : '';
+    const effectiveNewPhone = customerLockMode === 'new' ? customCustomerPhone.trim() : '';
 
     setFallbackNotice(null);
     setScanning(true);
 
     if (!serverConfigured && !customApiKey.trim()) {
       setShowApiKeyBox(true);
-      if (targetCustomerId) {
-        const custName = customers.find((c) => c.id === targetCustomerId)?.name || 'Customer';
-        const saved = await savePhotosOnlyToCustomer(targetCustomerId, 'Saved automatically (Gemini API key missing)');
+      if (effectiveTargetId) {
+        const custName = customers.find((c) => c.id === effectiveTargetId)?.name || 'Customer';
+        const saved = await savePhotosOnlyToCustomer(effectiveTargetId, 'Saved automatically (Gemini API key missing)');
         if (saved) {
           const msg =
             saved.savedPhotosCount > 0
@@ -434,7 +475,9 @@ export default function UdharScannerScreen() {
         '/customers/scanner/analyze',
         {
           images: images.map((img) => ({ base64: img.base64, mimeType: img.mimeType })),
-          targetCustomerId: targetCustomerId || undefined,
+          targetCustomerId: effectiveTargetId || undefined,
+          customCustomerName: effectiveNewName || undefined,
+          customCustomerPhone: effectiveNewPhone || undefined,
           defaultDate,
           languageHint,
           apiKey: customApiKey.trim() || undefined,
@@ -442,12 +485,42 @@ export default function UdharScannerScreen() {
         { timeout: 60000 }
       );
 
-      setEntries(res.data.entries || []);
+      const returnedEntries: any[] = res.data.entries || [];
+      setEntries(returnedEntries);
       setSummaryLines(res.data.summaryLines || []);
       setImageAnalyses(res.data.imageAnalyses || []);
       setAiSnapshot(res.data.aiSnapshot || null);
       setHasScanned(true);
       setReviewFilter('all');
+
+      if (effectiveTargetId) {
+        setBulkTargetId(effectiveTargetId);
+        setBulkNewName('');
+        setBulkNewPhone('');
+      } else if (effectiveNewName) {
+        setBulkTargetId('__NEW__');
+        setBulkNewName(effectiveNewName);
+        setBulkNewPhone(effectiveNewPhone);
+      } else if (res.data.pageHeaderCustomer?.matchedCustomerId) {
+        setBulkTargetId(res.data.pageHeaderCustomer.matchedCustomerId);
+        setBulkNewName('');
+        setBulkNewPhone('');
+      } else if (res.data.pageHeaderCustomer?.customerName) {
+        setBulkTargetId('__NEW__');
+        setBulkNewName(res.data.pageHeaderCustomer.customerName);
+        setBulkNewPhone(res.data.pageHeaderCustomer.customerPhone || '');
+      } else {
+        const first = returnedEntries[0];
+        if (first?.matchedCustomerId) {
+          setBulkTargetId(first.matchedCustomerId);
+          setBulkNewName('');
+          setBulkNewPhone('');
+        } else {
+          setBulkTargetId('__NEW__');
+          setBulkNewName(first?.customerName || '');
+          setBulkNewPhone(first?.customerPhone || '');
+        }
+      }
 
       if (res.data.savedToServer) {
         const st = await api.get('/customers/scanner/status').catch(() => null);
@@ -567,8 +640,66 @@ export default function UdharScannerScreen() {
     );
   };
 
+  const applyCustomerToAllEntries = (opts: {
+    existingCustomerId?: string | null;
+    newName?: string;
+    newPhone?: string;
+  }) => {
+    if (entries.length === 0) return;
+    if (opts.existingCustomerId) {
+      const found = customers.find((c) => c.id === opts.existingCustomerId);
+      if (!found) {
+        Alert.alert('Not Found', 'Selected customer could not be found.');
+        return;
+      }
+      setEntries((prev) =>
+        prev.map((e) => ({
+          ...e,
+          matchedCustomerId: found.id,
+          matchedCustomerName: found.name,
+          customerName: found.name,
+          customerNameRoman: found.name,
+          customerPhone: found.phone || '',
+          createNewCustomer: false,
+          customerMatchReason: 'Applied to All',
+        }))
+      );
+      setBulkTargetId(found.id);
+      setBulkNewName('');
+      setBulkNewPhone('');
+      return;
+    }
+
+    const cleanName = String(opts.newName || '').trim();
+    const cleanPhone = String(opts.newPhone || '').trim();
+    if (!cleanName) {
+      Alert.alert('Name Needed', 'Enter customer name to apply across all entries.');
+      return;
+    }
+    setEntries((prev) =>
+      prev.map((e) => ({
+        ...e,
+        matchedCustomerId: null,
+        matchedCustomerName: null,
+        customerName: cleanName,
+        customerNameRoman: cleanName,
+        customerPhone: cleanPhone,
+        createNewCustomer: true,
+        customerMatchReason: 'New Customer (All)',
+      }))
+    );
+    setBulkTargetId('__NEW__');
+    setBulkNewName(cleanName);
+    setBulkNewPhone(cleanPhone);
+  };
+
   const addManualEntry = () => {
-    const cust = customers.find((c) => c.id === targetCustomerId) || null;
+    const cust =
+      customerLockMode === 'existing' && targetCustomerId
+        ? customers.find((c) => c.id === targetCustomerId) || null
+        : null;
+    const lockedNewName = customerLockMode === 'new' ? customCustomerName.trim() : '';
+    const lockedNewPhone = customerLockMode === 'new' ? customCustomerPhone.trim() : '';
     setEntries((prev) => [
       {
         tempId: `mob-entry-${Date.now()}`,
@@ -578,12 +709,12 @@ export default function UdharScannerScreen() {
         date: defaultDate,
         rawDateText: '',
         dateInferred: false,
-        customerName: cust?.name || '',
-        customerNameRoman: cust?.name || '',
-        customerPhone: cust?.phone || '',
+        customerName: cust?.name || lockedNewName,
+        customerNameRoman: cust?.name || lockedNewName,
+        customerPhone: cust?.phone || lockedNewPhone,
         matchedCustomerId: cust?.id || null,
         matchedCustomerName: cust?.name || null,
-        customerMatchReason: cust ? 'Selected Customer' : 'New Customer',
+        customerMatchReason: cust ? 'Selected Customer' : lockedNewName ? 'Locked New Customer' : 'New Customer',
         createNewCustomer: !cust,
         takenBy: '',
         paymentAmount: 0,
@@ -658,6 +789,17 @@ export default function UdharScannerScreen() {
         headers: { 'X-Idempotency-Key': idemKey },
       });
       const data = res.data;
+      api
+        .get('/customers')
+        .then((cRes) => setCustomers(cRes.data || []))
+        .catch(() => {});
+      const touchedIds: string[] = Array.isArray(data?.touchedCustomerIds) ? data.touchedCustomerIds : [];
+      if (touchedIds.length === 1 && (customerLockMode === 'new' || customerLockMode === 'existing')) {
+        setCustomerLockMode('existing');
+        setTargetCustomerId(touchedIds[0]);
+        setCustomCustomerName('');
+        setCustomCustomerPhone('');
+      }
       Alert.alert(
         'Saved to Khata!',
         `Added ${data.createdTransactions} Udhar entries, ${data.createdPayments} payments, ${data.createdCustomersCount} new customers, ${data.savedPhotosCount || 0} Khata photo(s) saved.${
@@ -886,12 +1028,70 @@ export default function UdharScannerScreen() {
         {/* Options Card */}
         <View style={styles.card}>
           <Text style={styles.fieldLabel}>{t.targetCust}</Text>
-          <TouchableOpacity style={styles.selectBox} onPress={() => setCustPickerTarget('global')}>
-            <Text style={styles.selectBoxText}>
-              {targetCustomerObj ? `${targetCustomerObj.name} (${targetCustomerObj.phone})` : t.autoDetect}
+
+          <View style={{ flexDirection: 'row', gap: 6, marginBottom: 10 }}>
+            {(
+              [
+                { id: 'existing', label: t.modeExisting },
+                { id: 'new', label: t.modeNew },
+                { id: 'auto', label: t.modeAuto },
+              ] as const
+            ).map((mode) => (
+              <TouchableOpacity
+                key={mode.id}
+                style={[styles.hintChip, { flex: 1, alignItems: 'center' }, customerLockMode === mode.id && styles.hintChipActive]}
+                onPress={() => {
+                  setCustomerLockMode(mode.id);
+                  if (mode.id !== 'existing') setTargetCustomerId('');
+                }}
+              >
+                <Text
+                  style={[styles.hintChipText, customerLockMode === mode.id && styles.hintChipTextActive]}
+                  numberOfLines={1}
+                >
+                  {mode.label}
+                </Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+
+          {customerLockMode === 'existing' && (
+            <TouchableOpacity style={styles.selectBox} onPress={() => setCustPickerTarget('global')}>
+              <Text style={styles.selectBoxText}>
+                {targetCustomerObj ? `${targetCustomerObj.name} (${targetCustomerObj.phone})` : 'Tap to select existing customer'}
+              </Text>
+              <Search size={16} color="rgba(255,255,255,0.4)" />
+            </TouchableOpacity>
+          )}
+
+          {customerLockMode === 'new' && (
+            <View style={{ padding: 10, borderRadius: 12, backgroundColor: 'rgba(245,158,11,0.1)', borderWidth: 1, borderColor: 'rgba(245,158,11,0.3)', gap: 8 }}>
+              <TextInput
+                style={styles.input}
+                value={customCustomerName}
+                onChangeText={setCustomCustomerName}
+                placeholder={t.newCustPh}
+                placeholderTextColor="rgba(255,255,255,0.3)"
+              />
+              <TextInput
+                style={styles.input}
+                value={customCustomerPhone}
+                onChangeText={setCustomCustomerPhone}
+                placeholder={t.newPhonePh}
+                placeholderTextColor="rgba(255,255,255,0.3)"
+                keyboardType="phone-pad"
+              />
+              <Text style={{ fontSize: 11, color: '#fcd34d', fontWeight: '600' }}>
+                Sab scanned pages isi ek customer par save hongi — bar bar likhna nahi parega.
+              </Text>
+            </View>
+          )}
+
+          {customerLockMode === 'auto' && (
+            <Text style={{ fontSize: 11, color: 'rgba(255,255,255,0.55)', paddingVertical: 4 }}>
+              {t.autoDetect} — agar page par ek naam top par ho toh sab rows khud us par lagti hain.
             </Text>
-            <Search size={16} color="rgba(255,255,255,0.4)" />
-          </TouchableOpacity>
+          )}
 
           <View style={{ flexDirection: 'row', gap: 10, marginTop: 12 }}>
             <View style={{ flex: 1 }}>
@@ -1079,6 +1279,56 @@ export default function UdharScannerScreen() {
               ))}
             </View>
 
+            {/* Master Single-Customer Bulk Apply Bar */}
+            {entries.length > 0 && (
+              <View style={{ backgroundColor: 'rgba(99,102,241,0.1)', borderRadius: 16, padding: 12, marginBottom: 12, borderWidth: 1, borderColor: 'rgba(99,102,241,0.3)', gap: 8 }}>
+                <Text style={{ color: '#a5b4fc', fontSize: 11, fontWeight: '900', textTransform: 'uppercase' }}>
+                  {t.applyAllLabel} ({entries.length})
+                </Text>
+                <TouchableOpacity style={styles.selectBox} onPress={() => setCustPickerTarget('apply_all')}>
+                  <Text style={styles.selectBoxText} numberOfLines={1}>
+                    {bulkTargetId !== '__NEW__'
+                      ? customers.find((c) => c.id === bulkTargetId)?.name || 'Existing Customer'
+                      : `+ ${t.newCust} (${bulkNewName.trim() || 'Tap or Enter Once Below'})`}
+                  </Text>
+                  <Text style={{ fontSize: 10, color: '#818cf8', fontWeight: '800' }}>PICK</Text>
+                </TouchableOpacity>
+                {bulkTargetId === '__NEW__' && (
+                  <View style={{ flexDirection: 'row', gap: 8 }}>
+                    <TextInput
+                      style={[styles.input, { flex: 1.3 }]}
+                      value={bulkNewName}
+                      onChangeText={setBulkNewName}
+                      placeholder={t.newCustPh}
+                      placeholderTextColor="rgba(255,255,255,0.3)"
+                    />
+                    <TextInput
+                      style={[styles.input, { flex: 0.9 }]}
+                      value={bulkNewPhone}
+                      onChangeText={setBulkNewPhone}
+                      placeholder={t.newPhonePh}
+                      placeholderTextColor="rgba(255,255,255,0.3)"
+                      keyboardType="phone-pad"
+                    />
+                  </View>
+                )}
+                <TouchableOpacity
+                  style={{ height: 40, borderRadius: 12, backgroundColor: '#6366f1', alignItems: 'center', justifyContent: 'center' }}
+                  onPress={() =>
+                    applyCustomerToAllEntries(
+                      bulkTargetId === '__NEW__'
+                        ? { newName: bulkNewName, newPhone: bulkNewPhone }
+                        : { existingCustomerId: bulkTargetId }
+                    )
+                  }
+                >
+                  <Text style={{ color: '#fff', fontSize: 12, fontWeight: '900', textTransform: 'uppercase' }}>
+                    {t.applyAllBtn}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            )}
+
             {filteredEntries.map((entry) => {
               const hasMissing = entry.items.some((i: any) => i.isPriceMissing);
               return (
@@ -1157,9 +1407,25 @@ export default function UdharScannerScreen() {
                   {/* 2. CUSTOMER */}
                   <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 10 }}>
                     <Text style={styles.fieldLabel}>{t.custLabel}</Text>
-                    <Text style={{ fontSize: 10, fontWeight: '800', color: entry.matchedCustomerId ? '#10b981' : Colors.dark.amber }}>
-                      {entry.customerMatchReason}
-                    </Text>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                      {entries.length > 1 && (entry.matchedCustomerId || String(entry.customerName || '').trim()) && (
+                        <TouchableOpacity
+                          style={{ paddingHorizontal: 8, paddingVertical: 2, borderRadius: 6, backgroundColor: 'rgba(99,102,241,0.2)' }}
+                          onPress={() =>
+                            applyCustomerToAllEntries(
+                              entry.matchedCustomerId
+                                ? { existingCustomerId: entry.matchedCustomerId }
+                                : { newName: entry.customerName, newPhone: entry.customerPhone }
+                            )
+                          }
+                        >
+                          <Text style={{ fontSize: 10, fontWeight: '800', color: '#a5b4fc' }}>{t.applyAllBtn}</Text>
+                        </TouchableOpacity>
+                      )}
+                      <Text style={{ fontSize: 10, fontWeight: '800', color: entry.matchedCustomerId ? '#10b981' : Colors.dark.amber }}>
+                        {entry.customerMatchReason}
+                      </Text>
+                    </View>
                   </View>
                   <TouchableOpacity style={styles.selectBox} onPress={() => setCustPickerTarget(entry.tempId)}>
                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1 }}>
@@ -1436,7 +1702,10 @@ export default function UdharScannerScreen() {
               style={styles.custPickerRow}
               onPress={() => {
                 if (custPickerTarget === 'global') {
+                  setCustomerLockMode('auto');
                   setTargetCustomerId('');
+                } else if (custPickerTarget === 'apply_all') {
+                  setBulkTargetId('__NEW__');
                 } else if (custPickerTarget) {
                   updateEntry(custPickerTarget, {
                     matchedCustomerId: null,
@@ -1463,6 +1732,7 @@ export default function UdharScannerScreen() {
                   style={styles.custPickerRow}
                   onPress={() => {
                     if (custPickerTarget === 'global') {
+                      setCustomerLockMode('existing');
                       setTargetCustomerId(item.id);
                       if (pendingPhotoSavePick) {
                         setPendingPhotoSavePick(false);
@@ -1471,6 +1741,8 @@ export default function UdharScannerScreen() {
                         runPhotoOnlySaveForCustomer(item.id, item.name);
                         return;
                       }
+                    } else if (custPickerTarget === 'apply_all') {
+                      applyCustomerToAllEntries({ existingCustomerId: item.id });
                     } else if (custPickerTarget) {
                       updateEntry(custPickerTarget, {
                         matchedCustomerId: item.id,
