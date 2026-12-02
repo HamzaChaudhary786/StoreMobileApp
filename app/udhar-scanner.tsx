@@ -13,10 +13,13 @@ import {
   Image,
   Switch,
   Platform,
+  KeyboardAvoidingView,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import * as ImagePicker from 'expo-image-picker';
+import * as ImageManipulator from 'expo-image-manipulator';
 import * as SecureStore from 'expo-secure-store';
 import { LinearGradient } from 'expo-linear-gradient';
 import {
@@ -39,6 +42,8 @@ import {
 } from 'lucide-react-native';
 import { api } from '../lib/api';
 import { Colors } from '../constants/theme';
+import { rankSearchMatches } from '../lib/searchRank';
+import { enqueueOfflineAction, isNetworkOfflineError } from '../lib/offlineOutbox';
 
 type LangMode = 'en' | 'roman' | 'urdu';
 
@@ -135,6 +140,7 @@ export default function UdharScannerScreen() {
   const [customApiKey, setCustomApiKey] = useState('');
 
   const [images, setImages] = useState<MobileCapturedImage[]>([]);
+  const [aiSnapshot, setAiSnapshot] = useState<any>(null);
   const [targetCustomerId, setTargetCustomerId] = useState<string>(initialCustomerId);
   const [defaultDate, setDefaultDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
   const [languageHint, setLanguageHint] = useState<'auto' | 'urdu' | 'roman' | 'english'>('auto');
@@ -255,16 +261,24 @@ export default function UdharScannerScreen() {
         quality: 0.65,
         base64: true,
       });
-      if (photo?.base64) {
-        setImages((prev) => [
-          ...prev,
-          {
-            id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-            uri: photo.uri,
-            base64: photo.base64!,
-            mimeType: 'image/jpeg',
-          },
-        ]);
+      if (photo?.uri) {
+        const resized = await ImageManipulator.manipulateAsync(
+          photo.uri,
+          [{ resize: { width: 1280 } }],
+          { compress: 0.78, format: ImageManipulator.SaveFormat.JPEG, base64: true }
+        );
+        const b64 = resized.base64 || photo.base64;
+        if (b64) {
+          setImages((prev) => [
+            ...prev,
+            {
+              id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              uri: resized.uri || photo.uri,
+              base64: b64,
+              mimeType: 'image/jpeg',
+            },
+          ]);
+        }
       }
     } catch {
       Alert.alert('Error', 'Could not capture photo. Try again.');
@@ -290,15 +304,26 @@ export default function UdharScannerScreen() {
       });
 
       if (!res.canceled && res.assets?.length) {
-        const picked: MobileCapturedImage[] = res.assets
-          .filter((a) => Boolean(a.base64))
-          .slice(0, remaining)
-          .map((a, i) => ({
-            id: `${Date.now()}-${i}`,
-            uri: a.uri,
-            base64: a.base64!,
-            mimeType: a.mimeType || 'image/jpeg',
-          }));
+        const sliced = res.assets.filter((a) => Boolean(a.uri)).slice(0, remaining);
+        const picked: MobileCapturedImage[] = (
+          await Promise.all(
+            sliced.map(async (a, i) => {
+              const manip = await ImageManipulator.manipulateAsync(
+                a.uri,
+                [{ resize: { width: 1280 } }],
+                { compress: 0.78, format: ImageManipulator.SaveFormat.JPEG, base64: true }
+              );
+              const b64 = manip.base64 || a.base64 || '';
+              if (!b64) return null;
+              return {
+                id: `${Date.now()}-${i}`,
+                uri: manip.uri || a.uri,
+                base64: b64,
+                mimeType: 'image/jpeg',
+              };
+            })
+          )
+        ).filter((x): x is MobileCapturedImage => Boolean(x));
 
         if (picked.length === 0) {
           Alert.alert('Error', 'Could not read image data from selected photo.');
@@ -420,6 +445,7 @@ export default function UdharScannerScreen() {
       setEntries(res.data.entries || []);
       setSummaryLines(res.data.summaryLines || []);
       setImageAnalyses(res.data.imageAnalyses || []);
+      setAiSnapshot(res.data.aiSnapshot || null);
       setHasScanned(true);
       setReviewFilter('all');
 
@@ -607,33 +633,40 @@ export default function UdharScannerScreen() {
         Alert.alert('Missing Item', 'Please enter an item name for every selected row.');
         return;
       }
+      if (e.entryType === 'PAYMENT' && !(Number(e.paymentAmount) > 0)) {
+        Alert.alert('Invalid Payment', `Payment entry for ${e.customerName || 'customer'} needs an amount > 0.`);
+        return;
+      }
     }
 
     setCommitting(true);
+    const payload = {
+      entries: selected,
+      deductStock,
+      aiSnapshot: aiSnapshot || undefined,
+      scannedImages: images.map((img, idx) => ({
+        imageIndex: idx,
+        base64: img.base64,
+        mimeType: img.mimeType,
+      })),
+    };
+    const idemKey = `mscan_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+
     try {
-      const res = await api.post(
-        '/customers/scanner/commit',
-        {
-          entries: selected,
-          deductStock,
-          scannedImages: images.map((img, idx) => ({
-            imageIndex: idx,
-            base64: img.base64,
-            mimeType: img.mimeType,
-          })),
-        },
-        { timeout: 60000 }
-      );
+      const res = await api.post('/customers/scanner/commit', payload, {
+        timeout: 60000,
+        headers: { 'X-Idempotency-Key': idemKey },
+      });
       const data = res.data;
       Alert.alert(
-        'Saved to Khata! ✅',
+        'Saved to Khata!',
         `Added ${data.createdTransactions} Udhar entries, ${data.createdPayments} payments, ${data.createdCustomersCount} new customers, ${data.savedPhotosCount || 0} Khata photo(s) saved.${
           (data.reusedExistingPhotosCount || 0) > 0 || (data.skippedDuplicateEntriesCount || 0) > 0
-            ? `\n\n🛡 Duplicate protection skipped ${data.reusedExistingPhotosCount || 0} duplicate photo(s) & ${data.skippedDuplicateEntriesCount || 0} duplicate entry(s).`
+            ? `\n\nDuplicate protection skipped ${data.reusedExistingPhotosCount || 0} duplicate photo(s) & ${data.skippedDuplicateEntriesCount || 0} duplicate entry(s).`
             : ''
         }${
           data.missingPriceItemsCount > 0
-            ? `\n\n⚠ ${data.missingPriceItemsCount} items without prices are highlighted in Khata.`
+            ? `\n\n${data.missingPriceItemsCount} items without prices are highlighted in Khata.`
             : ''
         }`,
         [
@@ -644,6 +677,8 @@ export default function UdharScannerScreen() {
               setEntries([]);
               setSummaryLines([]);
               setImageAnalyses([]);
+              setAiSnapshot(null);
+              setFallbackNotice(null);
               setHasScanned(false);
             },
           },
@@ -654,7 +689,26 @@ export default function UdharScannerScreen() {
         ]
       );
     } catch (error: any) {
-      Alert.alert('Save Failed', error?.response?.data?.message || 'Could not save entries');
+      if (isNetworkOfflineError(error)) {
+        await enqueueOfflineAction({
+          method: 'POST',
+          url: '/customers/scanner/commit',
+          body: payload,
+          label: `Scanner commit (${selected.length} entries)`,
+        });
+        Alert.alert(
+          'Saved Offline',
+          'Network offline — scanned Khata entries and photos are queued and will sync automatically when connected.',
+          [
+            {
+              text: 'OK',
+              onPress: () => router.back(),
+            },
+          ]
+        );
+      } else {
+        Alert.alert('Save Failed', error?.response?.data?.message || 'Could not save entries');
+      }
     } finally {
       setCommitting(false);
     }
@@ -684,8 +738,11 @@ export default function UdharScannerScreen() {
 
   const targetCustomerObj = customers.find((c) => c.id === targetCustomerId);
 
+  const isRtl = lang === 'urdu';
+
   return (
-    <View style={styles.container}>
+    <SafeAreaView style={styles.container} edges={['top']}>
+      <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       {/* Header */}
       <LinearGradient colors={['#1f172a', '#0c0c14']} style={styles.header}>
         <View style={styles.headerTopRow}>
@@ -693,8 +750,8 @@ export default function UdharScannerScreen() {
             <ChevronLeft size={24} color="#fff" />
           </TouchableOpacity>
           <View style={{ flex: 1 }}>
-            <Text style={styles.headerTitle}>{t.title}</Text>
-            <Text style={styles.headerSub}>{t.sub}</Text>
+            <Text style={[styles.headerTitle, isRtl && { writingDirection: 'rtl', textAlign: 'right' }]}>{t.title}</Text>
+            <Text style={[styles.headerSub, isRtl && { writingDirection: 'rtl', textAlign: 'right' }]}>{t.sub}</Text>
           </View>
           <TouchableOpacity
             style={[
@@ -806,7 +863,16 @@ export default function UdharScannerScreen() {
                     </View>
                     <TouchableOpacity
                       style={styles.thumbDelete}
-                      onPress={() => setImages((prev) => prev.filter((x) => x.id !== img.id))}
+                      onPress={() => {
+                        setImages((prev) => prev.filter((x) => x.id !== img.id));
+                        setEntries((prev) =>
+                          prev.map((entry) => {
+                            if (entry.imageIndex === idx) return { ...entry, imageIndex: 0 };
+                            if (entry.imageIndex > idx) return { ...entry, imageIndex: entry.imageIndex - 1 };
+                            return entry;
+                          })
+                        );
+                      }}
                     >
                       <X size={12} color="#fff" />
                     </TouchableOpacity>
@@ -948,10 +1014,25 @@ export default function UdharScannerScreen() {
 
             <View style={styles.reviewHeaderRow}>
               <Text style={styles.sectionHeading}>Extracted Entries ({entries.length})</Text>
-              <TouchableOpacity style={styles.addManualChip} onPress={addManualEntry}>
-                <Plus size={14} color={Colors.dark.amber} />
-                <Text style={{ color: Colors.dark.amber, fontSize: 11, fontWeight: '800' }}>Add Line</Text>
-              </TouchableOpacity>
+              <View style={{ flexDirection: 'row', gap: 6 }}>
+                {entries.length > 0 && (
+                  <TouchableOpacity
+                    style={styles.addManualChip}
+                    onPress={() => {
+                      const allSel = entries.every((e) => e.included);
+                      setEntries((prev) => prev.map((e) => ({ ...e, included: !allSel })));
+                    }}
+                  >
+                    <Text style={{ color: '#fff', fontSize: 11, fontWeight: '800' }}>
+                      {entries.every((e) => e.included) ? 'Deselect' : 'Select All'}
+                    </Text>
+                  </TouchableOpacity>
+                )}
+                <TouchableOpacity style={styles.addManualChip} onPress={addManualEntry}>
+                  <Plus size={14} color={Colors.dark.amber} />
+                  <Text style={{ color: Colors.dark.amber, fontSize: 11, fontWeight: '800' }}>Add Line</Text>
+                </TouchableOpacity>
+              </View>
             </View>
 
             {/* Summary KPIs */}
@@ -1174,10 +1255,16 @@ export default function UdharScannerScreen() {
                               <TextInput
                                 style={styles.input}
                                 value={String(item.quantity)}
-                                onChangeText={(v) =>
-                                  updateItem(entry.tempId, item.tempId, { quantity: parseFloat(v) || 0 })
-                                }
-                                keyboardType="numeric"
+                                onChangeText={(v) => {
+                                  const nextQty = parseFloat(v) || 0;
+                                  updateItem(entry.tempId, item.tempId, {
+                                    quantity: nextQty,
+                                    suggestedPrice: item.matchedProductSalePrice
+                                      ? Number((nextQty * item.matchedProductSalePrice).toFixed(2))
+                                      : item.suggestedPrice,
+                                  });
+                                }}
+                                keyboardType="decimal-pad"
                               />
                             </View>
                             <View style={{ flex: 1 }}>
@@ -1369,12 +1456,7 @@ export default function UdharScannerScreen() {
             </TouchableOpacity>
 
             <FlatList
-              data={customers.filter(
-                (c) =>
-                  !custSearch ||
-                  c.name.toLowerCase().includes(custSearch.toLowerCase()) ||
-                  (c.phone || '').includes(custSearch)
-              )}
+              data={rankSearchMatches(customers, custSearch, (c) => [c.name, c.phone])}
               keyExtractor={(c) => c.id}
               renderItem={({ item }) => (
                 <TouchableOpacity
@@ -1409,14 +1491,15 @@ export default function UdharScannerScreen() {
           </View>
         </View>
       </Modal>
-    </View>
+      </KeyboardAvoidingView>
+    </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#0c0c14' },
   header: {
-    paddingTop: Platform.OS === 'ios' ? 56 : 38,
+    paddingTop: 14,
     paddingBottom: 18,
     paddingHorizontal: 16,
     borderBottomLeftRadius: 24,

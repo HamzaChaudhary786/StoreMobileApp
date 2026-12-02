@@ -1,10 +1,45 @@
-import React, { useEffect, useState } from 'react';
-import { StyleSheet, View, Text, ScrollView, RefreshControl, TouchableOpacity, Platform } from 'react-native';
+import React, { useState } from 'react';
+import {
+  StyleSheet,
+  View,
+  Text,
+  ScrollView,
+  RefreshControl,
+  TouchableOpacity,
+  Alert,
+  ActivityIndicator,
+} from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useRouter } from 'expo-router';
+import { LinearGradient } from 'expo-linear-gradient';
+import {
+  TrendingUp,
+  Users,
+  Package,
+  AlertCircle,
+  Layers,
+  FileText,
+  BarChart2,
+  ChevronRight,
+  ArrowDownLeft,
+  ArrowUpRight,
+  Clock,
+  ShoppingBag,
+  Activity as ActivityIcon,
+  CircleDollarSign,
+  ScanLine,
+  LogOut,
+  WifiOff,
+  RefreshCw,
+} from 'lucide-react-native';
 import { api } from '../../lib/api';
 import { Colors } from '../../constants/theme';
-import { TrendingUp, Users, Package, AlertCircle, Layers, FileText, BarChart2, ChevronRight, ArrowDownLeft, ArrowUpRight, Clock, ShoppingBag, Activity as ActivityIcon, CircleDollarSign, ScanLine } from 'lucide-react-native';
-import { useRouter, useFocusEffect } from 'expo-router';
-import { LinearGradient } from 'expo-linear-gradient';
+import { MOBILE_QUERY_KEYS } from '../../lib/queryClient';
+import { useAuth } from '../../context/AuthContext';
+import { formatPkr } from '../../lib/formatters';
+import { flushOutbox } from '../../lib/offlineOutbox';
+import NotificationBell from '../../components/NotificationBell';
 
 interface DashboardStats {
   todayRevenue: number;
@@ -14,8 +49,17 @@ interface DashboardStats {
   totalUdhar: number;
   totalStockValue?: number;
   totalProducts: number;
+  totalCustomers?: number;
+  activeDebtorsCount?: number;
   lowStock: number;
   outOfStock: number;
+  dailyTrend?: Array<{
+    date: string;
+    label: string;
+    cash: number;
+    udhar: number;
+    total: number;
+  }>;
   recentActivity: Array<{
     id: string;
     name: string;
@@ -25,326 +69,405 @@ interface DashboardStats {
   }>;
 }
 
-interface StatCardProps {
-  title: string;
-  value: string | number;
-  subText?: string;
-  icon: React.ElementType;
-  colors: readonly [string, string, ...string[]];
-  glowColor: string;
-}
-
-
 export default function DashboardScreen() {
   const router = useRouter();
-  const [stats, setStats] = useState<DashboardStats | null>(null);
+  const queryClient = useQueryClient();
+  const { user, logout, isOffline, pendingOutboxCount } = useAuth();
+  const [syncing, setSyncing] = useState(false);
 
-  const [refreshing, setRefreshing] = useState(false);
-
-  const fetchStats = async () => {
-    try {
+  const statsQuery = useQuery<DashboardStats>({
+    queryKey: MOBILE_QUERY_KEYS.stats,
+    queryFn: async () => {
       const response = await api.get('/admin/stats');
-      setStats(response.data as DashboardStats);
-    } catch (error) {
+      return response.data as DashboardStats;
+    },
+    staleTime: 45 * 1000,
+  });
 
-      console.error('Failed to fetch stats', error);
+  const stats = statsQuery.data;
+
+  const onRefresh = async () => {
+    await Promise.all([
+      statsQuery.refetch(),
+      queryClient.invalidateQueries({ queryKey: MOBILE_QUERY_KEYS.unreadCount }),
+    ]);
+  };
+
+  const handleManualSync = async () => {
+    if (syncing) return;
+    setSyncing(true);
+    try {
+      const res = await flushOutbox();
+      await onRefresh();
+      if (res.synced > 0) {
+        Alert.alert('Synced', `${res.synced} offline action(s) synced successfully.`);
+      } else if (res.remaining > 0) {
+        Alert.alert('Still Offline', `${res.remaining} action(s) waiting for network.`);
+      }
+    } finally {
+      setSyncing(false);
     }
   };
 
-  useEffect(() => {
-    fetchStats();
-  }, []);
+  const handleSignOut = () => {
+    Alert.alert('Sign Out', 'Are you sure you want to sign out?', [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Sign Out', style: 'destructive', onPress: () => logout() },
+    ]);
+  };
 
-  useFocusEffect(
-    React.useCallback(() => {
-      fetchStats();
-    }, [])
-  );
-
-  const onRefresh = React.useCallback(() => {
-    setRefreshing(true);
-    fetchStats().then(() => setRefreshing(false));
-  }, []);
-
-  const StatCard = ({ title, value, subText, icon: Icon, colors, glowColor, onPress }: StatCardProps & { onPress?: () => void }) => (
-    <TouchableOpacity 
-      style={styles.cardWrapper} 
-      onPress={onPress}
-      disabled={!onPress}
-      activeOpacity={0.8}
-    >
-      <LinearGradient colors={colors} style={styles.card} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }}>
-        <View style={styles.cardContent}>
-          <View style={styles.cardHeader}>
-            <Text style={styles.cardTitle}>{title}</Text>
-            <Icon size={20} color="rgba(255,255,255,0.7)" />
-          </View>
-          <View style={{ marginTop: 8 }}>
-            <Text style={styles.cardValue}>{value}</Text>
-            {!!subText && <Text style={styles.cardSubText}>{subText}</Text>}
-          </View>
-        </View>
-        <View style={[styles.cardGlow, { backgroundColor: glowColor }]} />
-      </LinearGradient>
-    </TouchableOpacity>
-  );
-
+  const trend = stats?.dailyTrend || [];
+  const maxTrend = Math.max(1, ...trend.map((d) => d.total || 0));
 
   return (
-    <ScrollView
-      style={styles.container}
-      refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="#fff" />}
-      showsVerticalScrollIndicator={false}
-    >
-      <View style={styles.header}>
-        <View>
-          <Text style={styles.greeting}>Welcome Back,</Text>
-          <Text style={styles.businessName}>Store Admin 👋</Text>
-        </View>
-        <TouchableOpacity style={styles.profileBtn} onPress={() => router.push('/notifications' as any)}>
-          <View style={styles.avatar}>
-            <Text style={styles.avatarText}>SA</Text>
+    <SafeAreaView style={styles.container} edges={['top']}>
+      <ScrollView
+        style={styles.container}
+        refreshControl={
+          <RefreshControl
+            refreshing={statsQuery.isRefetching}
+            onRefresh={onRefresh}
+            tintColor="#fbbf24"
+          />
+        }
+        showsVerticalScrollIndicator={false}
+      >
+        {/* Top Bar */}
+        <View style={styles.header}>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.greeting}>Welcome Back,</Text>
+            <Text style={styles.businessName} numberOfLines={1}>
+              {user?.name || 'Store Admin'}
+            </Text>
           </View>
-        </TouchableOpacity>
-      </View>
 
-      <View style={styles.content}>
-        {/* Outstanding Udhar Card (Replica) */}
-        <TouchableOpacity 
-          style={styles.udharCard}
-          onPress={() => router.push('/(tabs)/customers')}
-        >
-          <LinearGradient 
-            colors={['#f43f5e', '#881337']} 
-            style={styles.udharGradient}
-            start={{ x: 0, y: 0 }}
-            end={{ x: 1, y: 1 }}
-          >
-            <View style={styles.udharTop}>
-              <View>
-                <Text style={styles.udharLabel}>Total Outstanding Udhar</Text>
-                <Text style={styles.udharValue}>₨{(stats?.totalUdhar || 0).toLocaleString()}</Text>
-              </View>
-              <View style={styles.udharIcon}>
-                <ArrowUpRight size={24} color="#fff" />
-              </View>
-            </View>
-            <View style={styles.udharBottom}>
-              <Text style={styles.udharStatus}>Immediate recovery required</Text>
-              <View style={styles.udharAction}>
-                <Text style={styles.udharActionText}>Manage Customers</Text>
-                <ChevronRight size={14} color="#fff" />
-              </View>
-            </View>
-          </LinearGradient>
-        </TouchableOpacity>
-
-        <Text style={styles.sectionTitle}>Overview</Text>
-        <View style={styles.singleColumnGrid}>
-          <StatCard
-            title="Today's Total Sale (Cash + Udhar)"
-            value={`₨${(stats?.todayRevenue || 0).toLocaleString()}`}
-            subText={`Cash: ₨${(stats?.todayCashRevenue || 0).toLocaleString()}  •  Udhar: ₨${(stats?.todayUdharRevenue || 0).toLocaleString()}`}
-            icon={TrendingUp}
-            colors={['#f59e0b', '#b45309']}
-            glowColor="rgba(245,158,11,0.2)"
-          />
-          <StatCard
-            title="Today's Net Profit"
-            value={`₨${(stats?.todayProfit || 0).toLocaleString()}`}
-            icon={TrendingUp}
-            colors={['#10b981', '#065f46']}
-            glowColor="rgba(16,185,129,0.2)"
-          />
-          <StatCard
-            title="Total Stock Value"
-            value={`₨${(stats?.totalStockValue || 0).toLocaleString()}`}
-            icon={CircleDollarSign}
-            colors={['#8b5cf6', '#5b21b6']}
-            glowColor="rgba(139,92,246,0.2)"
-            onPress={() => router.push('/stock' as any)}
-          />
-          <StatCard
-            title="Out of Stock Items"
-            value={stats?.outOfStock || '0'}
-            icon={Package}
-            colors={['#6366f1', '#3730a3']}
-            glowColor="rgba(99,102,241,0.2)"
-            onPress={() => router.push('/out-of-stock' as any)}
-          />
-          <StatCard
-            title="Low Stock Warning"
-            value={stats?.lowStock || '0'}
-            icon={AlertCircle}
-            colors={['#f43f5e', '#9f1239']}
-            glowColor="rgba(244,63,94,0.2)"
-            onPress={() => router.push('/low-stock' as any)}
-          />
-          <StatCard
-            title="Total Products Registered"
-            value={stats?.totalProducts || '0'}
-            icon={Layers}
-            colors={['#06b6d4', '#0e7490']}
-            glowColor="rgba(6,182,212,0.2)"
-            onPress={() => router.push('/(tabs)/inventory' as any)}
-          />
+          <View style={styles.headerActions}>
+            <NotificationBell />
+            <TouchableOpacity style={styles.logoutBtn} onPress={handleSignOut} accessibilityLabel="Sign out">
+              <LogOut size={18} color="#fb7185" />
+            </TouchableOpacity>
+          </View>
         </View>
 
-        <Text style={[styles.sectionTitle, { marginTop: 30 }]}>Quick Actions</Text>
-        <View style={styles.actionGrid}>
-          <TouchableOpacity style={styles.actionCard} onPress={() => router.push('/udhar-scanner' as any)}>
-            <LinearGradient colors={['rgba(245,158,11,0.22)', 'rgba(245,158,11,0.06)']} style={styles.actionIcon}>
-              <ScanLine size={22} color={Colors.dark.amber} />
-            </LinearGradient>
-            <View style={styles.actionInfo}>
-              <Text style={styles.actionTitle}>Scan Udhar Book</Text>
-              <Text style={styles.actionDesc}>Urdu / Roman / EN AI OCR</Text>
-            </View>
-            <ChevronRight size={20} color="rgba(255,255,255,0.1)" />
-          </TouchableOpacity>
-
-          <TouchableOpacity style={styles.actionCard} onPress={() => router.push('/(tabs)/customers')}>
-            <LinearGradient colors={['rgba(244,63,94,0.15)', 'rgba(244,63,94,0.05)']} style={styles.actionIcon}>
-              <Users size={22} color={Colors.dark.rose} />
-            </LinearGradient>
-            <View style={styles.actionInfo}>
-              <Text style={styles.actionTitle}>Customers</Text>
-              <Text style={styles.actionDesc}>Udhar & Payments</Text>
-            </View>
-            <ChevronRight size={20} color="rgba(255,255,255,0.1)" />
-          </TouchableOpacity>
-
-          <TouchableOpacity style={styles.actionCard} onPress={() => router.push('/(tabs)/inventory')}>
-            <LinearGradient colors={['rgba(99,102,241,0.15)', 'rgba(99,102,241,0.05)']} style={styles.actionIcon}>
-              <Package size={22} color="#6366f1" />
-            </LinearGradient>
-            <View style={styles.actionInfo}>
-              <Text style={styles.actionTitle}>Products</Text>
-              <Text style={styles.actionDesc}>Browse & manage stock</Text>
-            </View>
-            <ChevronRight size={20} color="rgba(255,255,255,0.1)" />
-          </TouchableOpacity>
-
-          <TouchableOpacity style={styles.actionCard} onPress={() => router.push('/add-product')}>
-            <LinearGradient colors={['rgba(16,185,129,0.15)', 'rgba(16,185,129,0.05)']} style={styles.actionIcon}>
-              <TrendingUp size={22} color="#10b981" />
-            </LinearGradient>
-            <View style={styles.actionInfo}>
-              <Text style={styles.actionTitle}>Add Product</Text>
-              <Text style={styles.actionDesc}>Create new listing</Text>
-            </View>
-            <ChevronRight size={20} color="rgba(255,255,255,0.1)" />
-          </TouchableOpacity>
-
-          <TouchableOpacity style={styles.actionCard} onPress={() => router.push('/bulk-upload' as any)}>
-            <LinearGradient colors={['rgba(99,102,241,0.15)', 'rgba(99,102,241,0.05)']} style={styles.actionIcon}>
-              <FileText size={22} color="#6366f1" />
-            </LinearGradient>
-            <View style={styles.actionInfo}>
-              <Text style={styles.actionTitle}>Bulk Import</Text>
-              <Text style={styles.actionDesc}>Upload CSV products</Text>
-            </View>
-            <ChevronRight size={20} color="rgba(255,255,255,0.1)" />
-          </TouchableOpacity>
-
-          <TouchableOpacity style={styles.actionCard} onPress={() => router.push('/categories')}>
-            <LinearGradient colors={['rgba(245,158,11,0.15)', 'rgba(245,158,11,0.05)']} style={styles.actionIcon}>
-              <Layers size={22} color={Colors.dark.amber} />
-            </LinearGradient>
-            <View style={styles.actionInfo}>
-              <Text style={styles.actionTitle}>Categories</Text>
-              <Text style={styles.actionDesc}>Manage departments</Text>
-            </View>
-            <ChevronRight size={20} color="rgba(255,255,255,0.1)" />
-          </TouchableOpacity>
-
-          <TouchableOpacity style={styles.actionCard} onPress={() => router.push('/stock')}>
-            <LinearGradient colors={['rgba(16,185,129,0.15)', 'rgba(16,185,129,0.05)']} style={styles.actionIcon}>
-              <BarChart2 size={22} color="#10b981" />
-            </LinearGradient>
-            <View style={styles.actionInfo}>
-              <Text style={styles.actionTitle}>Stock Refill</Text>
-              <Text style={styles.actionDesc}>Update stock & alerts</Text>
-            </View>
-            <ChevronRight size={20} color="rgba(255,255,255,0.1)" />
-          </TouchableOpacity>
-
-          <TouchableOpacity style={styles.actionCard} onPress={() => router.push('/reports')}>
-            <LinearGradient colors={['rgba(99,102,241,0.15)', 'rgba(99,102,241,0.05)']} style={styles.actionIcon}>
-              <FileText size={22} color="#6366f1" />
-            </LinearGradient>
-            <View style={styles.actionInfo}>
-              <Text style={styles.actionTitle}>Sales Reports</Text>
-              <Text style={styles.actionDesc}>Revenue & Profit</Text>
-            </View>
-            <ChevronRight size={20} color="rgba(255,255,255,0.1)" />
-          </TouchableOpacity>
-
-          <TouchableOpacity style={styles.actionCard} onPress={() => router.push('/(tabs)/pos')}>
-            <LinearGradient colors={['rgba(245,158,11,0.15)', 'rgba(245,158,11,0.05)']} style={styles.actionIcon}>
-              <ShoppingBag size={22} color={Colors.dark.amber} />
-            </LinearGradient>
-            <View style={styles.actionInfo}>
-              <Text style={styles.actionTitle}>Point of Sale</Text>
-              <Text style={styles.actionDesc}>New cash / Udhar sale</Text>
-            </View>
-            <ChevronRight size={20} color="rgba(255,255,255,0.1)" />
-          </TouchableOpacity>
-
-          <TouchableOpacity style={styles.actionCard} onPress={() => router.push('/(tabs)/explore')}>
-            <LinearGradient colors={['rgba(244,63,94,0.15)', 'rgba(244,63,94,0.05)']} style={styles.actionIcon}>
-              <ActivityIcon size={22} color={Colors.dark.rose} />
-            </LinearGradient>
-            <View style={styles.actionInfo}>
-              <Text style={styles.actionTitle}>Analytics</Text>
-              <Text style={styles.actionDesc}>Performance overview</Text>
-            </View>
-            <ChevronRight size={20} color="rgba(255,255,255,0.1)" />
-          </TouchableOpacity>
-        </View>
-
-        <View style={styles.activityHeader}>
-          <Text style={styles.sectionTitle}>Recent Activities</Text>
-          <TouchableOpacity>
-            <Text style={styles.viewAllText}>View All</Text>
-          </TouchableOpacity>
-        </View>
-
-        <View style={styles.activityList}>
-          {stats && stats.recentActivity && stats.recentActivity.length > 0 ? (
-            stats.recentActivity.map((activity) => (
-              <View key={activity.id} style={styles.activityItem}>
-                <View style={[styles.activityIcon, { backgroundColor: activity.type === 'UDHAR' ? 'rgba(244,63,94,0.1)' : 'rgba(16,185,129,0.1)' }]}>
-                  {activity.type === 'UDHAR' ? (
-                    <ArrowUpRight size={20} color={Colors.dark.rose} />
-                  ) : (
-                    <ArrowDownLeft size={20} color="#10b981" />
-                  )}
-                </View>
-                <View style={styles.activityInfo}>
-                  <Text style={styles.activityName}>{activity.name}</Text>
-                  <Text style={styles.activityTime}>
-                    {new Date(activity.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                  </Text>
-                </View>
-                <View style={styles.activityValue}>
-                  <Text style={[styles.activityAmount, { color: activity.type === 'UDHAR' ? Colors.dark.rose : '#10b981' }]}>
-                    {activity.type === 'UDHAR' ? '-' : '+'}₨{activity.amount.toLocaleString()}
-                  </Text>
-                  <Text style={styles.activityType}>{activity.type}</Text>
-                </View>
+        <View style={styles.content}>
+          {/* Offline / Pending Sync Banner */}
+          {(isOffline || pendingOutboxCount > 0) && (
+            <TouchableOpacity style={styles.syncBanner} onPress={handleManualSync} activeOpacity={0.8}>
+              <View style={styles.syncBannerLeft}>
+                {isOffline ? <WifiOff size={16} color="#fbbf24" /> : <RefreshCw size={16} color="#10b981" />}
+                <Text style={styles.syncBannerText}>
+                  {isOffline
+                    ? `Offline Mode${pendingOutboxCount > 0 ? ` · ${pendingOutboxCount} queued` : ' · showing cached data'}`
+                    : `${pendingOutboxCount} offline transaction(s) ready to sync — Tap to sync`}
+                </Text>
               </View>
-            ))
+              {syncing && <ActivityIndicator size="small" color="#fbbf24" />}
+            </TouchableOpacity>
+          )}
 
-          ) : (
-            <View style={styles.emptyContainer}>
-              <Clock size={40} color="rgba(255,255,255,0.05)" />
-              <Text style={styles.emptyText}>No recent activities</Text>
+          {/* Error Retry */}
+          {statsQuery.isError && !stats && (
+            <View style={styles.errorBox}>
+              <Text style={styles.errorText}>Could not load live stats.</Text>
+              <TouchableOpacity style={styles.retryBtn} onPress={() => statsQuery.refetch()}>
+                <Text style={styles.retryBtnText}>Retry</Text>
+              </TouchableOpacity>
             </View>
           )}
+
+          {/* Loading Skeleton */}
+          {statsQuery.isLoading && !stats && (
+            <View style={{ paddingVertical: 20, gap: 12 }}>
+              <ActivityIndicator size="large" color="#f59e0b" />
+            </View>
+          )}
+
+          {/* Outstanding Udhar Hero Card */}
+          <TouchableOpacity
+            style={styles.udharCard}
+            onPress={() => router.push('/(tabs)/customers')}
+            activeOpacity={0.88}
+          >
+            <LinearGradient
+              colors={['#f43f5e', '#881337']}
+              style={styles.udharGradient}
+              start={{ x: 0, y: 0 }}
+              end={{ x: 1, y: 1 }}
+            >
+              <View style={styles.udharTop}>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.udharLabel}>Total Outstanding Udhar</Text>
+                  <Text style={styles.udharValue}>{formatPkr(stats?.totalUdhar || 0)}</Text>
+                </View>
+                <View style={styles.udharIcon}>
+                  <ArrowUpRight size={22} color="#fff" />
+                </View>
+              </View>
+              <View style={styles.udharBottom}>
+                <Text style={styles.udharStatus}>
+                  {stats?.activeDebtorsCount ?? 0} active debtor{(stats?.activeDebtorsCount ?? 0) === 1 ? '' : 's'}
+                </Text>
+                <View style={styles.udharAction}>
+                  <Text style={styles.udharActionText}>Manage Khata</Text>
+                  <ChevronRight size={14} color="#fff" />
+                </View>
+              </View>
+            </LinearGradient>
+          </TouchableOpacity>
+
+          {/* Today Highlights Row */}
+          <Text style={styles.sectionTitle}>Today Overview</Text>
+          <View style={styles.kpiGrid}>
+            <TouchableOpacity style={styles.kpiCard} onPress={() => router.push('/reports' as any)}>
+              <LinearGradient colors={['#f59e0b', '#b45309']} style={styles.kpiGradient}>
+                <TrendingUp size={18} color="rgba(255,255,255,0.8)" />
+                <Text style={styles.kpiLabel}>Today Sales</Text>
+                <Text style={styles.kpiValue}>{formatPkr(stats?.todayRevenue || 0)}</Text>
+                <Text style={styles.kpiSub}>
+                  Cash {formatPkr(stats?.todayCashRevenue || 0)} · Udhar {formatPkr(stats?.todayUdharRevenue || 0)}
+                </Text>
+              </LinearGradient>
+            </TouchableOpacity>
+
+            <TouchableOpacity style={styles.kpiCard} onPress={() => router.push('/reports' as any)}>
+              <LinearGradient colors={['#10b981', '#065f46']} style={styles.kpiGradient}>
+                <TrendingUp size={18} color="rgba(255,255,255,0.8)" />
+                <Text style={styles.kpiLabel}>Today Net Profit</Text>
+                <Text style={styles.kpiValue}>{formatPkr(stats?.todayProfit || 0)}</Text>
+                <Text style={styles.kpiSub}>After cost & discounts</Text>
+              </LinearGradient>
+            </TouchableOpacity>
+
+            <TouchableOpacity style={styles.kpiCard} onPress={() => router.push('/stock' as any)}>
+              <LinearGradient colors={['#8b5cf6', '#5b21b6']} style={styles.kpiGradient}>
+                <CircleDollarSign size={18} color="rgba(255,255,255,0.8)" />
+                <Text style={styles.kpiLabel}>Stock Value</Text>
+                <Text style={styles.kpiValue}>{formatPkr(stats?.totalStockValue || 0)}</Text>
+                <Text style={styles.kpiSub}>{stats?.totalProducts ?? 0} active items</Text>
+              </LinearGradient>
+            </TouchableOpacity>
+
+            <TouchableOpacity style={styles.kpiCard} onPress={() => router.push('/(tabs)/customers' as any)}>
+              <LinearGradient colors={['#06b6d4', '#0e7490']} style={styles.kpiGradient}>
+                <Users size={18} color="rgba(255,255,255,0.8)" />
+                <Text style={styles.kpiLabel}>Customers</Text>
+                <Text style={styles.kpiValue}>{stats?.totalCustomers ?? 0}</Text>
+                <Text style={styles.kpiSub}>{stats?.activeDebtorsCount ?? 0} with Udhar</Text>
+              </LinearGradient>
+            </TouchableOpacity>
+
+            <TouchableOpacity style={styles.kpiCard} onPress={() => router.push('/low-stock' as any)}>
+              <LinearGradient colors={['#f43f5e', '#9f1239']} style={styles.kpiGradient}>
+                <AlertCircle size={18} color="rgba(255,255,255,0.8)" />
+                <Text style={styles.kpiLabel}>Low Stock</Text>
+                <Text style={styles.kpiValue}>{stats?.lowStock ?? 0}</Text>
+                <Text style={styles.kpiSub}>Tap to refill</Text>
+              </LinearGradient>
+            </TouchableOpacity>
+
+            <TouchableOpacity style={styles.kpiCard} onPress={() => router.push('/out-of-stock' as any)}>
+              <LinearGradient colors={['#6366f1', '#3730a3']} style={styles.kpiGradient}>
+                <Package size={18} color="rgba(255,255,255,0.8)" />
+                <Text style={styles.kpiLabel}>Out of Stock</Text>
+                <Text style={styles.kpiValue}>{stats?.outOfStock ?? 0}</Text>
+                <Text style={styles.kpiSub}>Needs immediate order</Text>
+              </LinearGradient>
+            </TouchableOpacity>
+          </View>
+
+          {/* 7-Day Cash vs Udhar Trend */}
+          {trend.length > 0 && (
+            <View style={styles.trendCard}>
+              <View style={styles.trendHeader}>
+                <Text style={styles.trendTitle}>Last 7 Days Sales</Text>
+                <View style={styles.legendRow}>
+                  <View style={styles.legendItem}>
+                    <View style={[styles.dot, { backgroundColor: '#f59e0b' }]} />
+                    <Text style={styles.legendText}>Cash</Text>
+                  </View>
+                  <View style={styles.legendItem}>
+                    <View style={[styles.dot, { backgroundColor: '#f43f5e' }]} />
+                    <Text style={styles.legendText}>Udhar</Text>
+                  </View>
+                </View>
+              </View>
+              <View style={styles.barRow}>
+                {trend.map((day) => {
+                  const cashH = Math.round(((day.cash || 0) / maxTrend) * 64);
+                  const udharH = Math.round(((day.udhar || 0) / maxTrend) * 64);
+                  return (
+                    <View key={day.date} style={styles.barCol}>
+                      <View style={styles.barTrack}>
+                        {udharH > 0 && (
+                          <View style={[styles.barSeg, { height: udharH, backgroundColor: '#f43f5e' }]} />
+                        )}
+                        {cashH > 0 && (
+                          <View style={[styles.barSeg, { height: cashH, backgroundColor: '#f59e0b' }]} />
+                        )}
+                      </View>
+                      <Text style={styles.barLabel}>{day.label}</Text>
+                    </View>
+                  );
+                })}
+              </View>
+            </View>
+          )}
+
+          <Text style={[styles.sectionTitle, { marginTop: 22 }]}>Quick Actions</Text>
+          <View style={styles.actionGrid}>
+            {[
+              {
+                title: 'Scan Udhar Book',
+                desc: 'Urdu / Roman / EN AI OCR',
+                icon: ScanLine,
+                color: Colors.dark.amber,
+                route: '/udhar-scanner',
+              },
+              {
+                title: 'Point of Sale',
+                desc: 'Cash & Udhar billing',
+                icon: ShoppingBag,
+                color: Colors.dark.amber,
+                route: '/(tabs)/pos',
+              },
+              {
+                title: 'Customers & Khata',
+                desc: 'Balances & WhatsApp',
+                icon: Users,
+                color: Colors.dark.rose,
+                route: '/(tabs)/customers',
+              },
+              {
+                title: 'Products',
+                desc: 'Browse & edit stock',
+                icon: Package,
+                color: '#6366f1',
+                route: '/(tabs)/inventory',
+              },
+              {
+                title: 'Add Product',
+                desc: 'Create new item',
+                icon: TrendingUp,
+                color: '#10b981',
+                route: '/add-product',
+              },
+              {
+                title: 'Bulk CSV Import',
+                desc: 'Import product catalog',
+                icon: FileText,
+                color: '#6366f1',
+                route: '/bulk-upload',
+              },
+              {
+                title: 'Categories',
+                desc: 'Organize store shelves',
+                icon: Layers,
+                color: Colors.dark.amber,
+                route: '/categories',
+              },
+              {
+                title: 'Stock Refill',
+                desc: 'Adjust quantities & logs',
+                icon: BarChart2,
+                color: '#10b981',
+                route: '/stock',
+              },
+              {
+                title: 'Sales Reports',
+                desc: 'Revenue, Profit & CSV',
+                icon: FileText,
+                color: '#6366f1',
+                route: '/reports',
+              },
+              {
+                title: 'Analytics',
+                desc: 'Live trends & insights',
+                icon: ActivityIcon,
+                color: Colors.dark.rose,
+                route: '/(tabs)/explore',
+              },
+            ].map((item) => {
+              const Icon = item.icon;
+              return (
+                <TouchableOpacity
+                  key={item.title}
+                  style={styles.actionCard}
+                  onPress={() => router.push(item.route as any)}
+                >
+                  <View style={[styles.actionIcon, { backgroundColor: `${item.color}18` }]}>
+                    <Icon size={20} color={item.color} />
+                  </View>
+                  <View style={styles.actionInfo}>
+                    <Text style={styles.actionTitle}>{item.title}</Text>
+                    <Text style={styles.actionDesc}>{item.desc}</Text>
+                  </View>
+                  <ChevronRight size={18} color="rgba(255,255,255,0.2)" />
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+
+          <View style={styles.activityHeader}>
+            <Text style={styles.sectionTitle}>Recent Activities</Text>
+            <TouchableOpacity onPress={() => router.push('/reports' as any)}>
+              <Text style={styles.viewAllText}>View All</Text>
+            </TouchableOpacity>
+          </View>
+
+          <View style={styles.activityList}>
+            {stats?.recentActivity && stats.recentActivity.length > 0 ? (
+              stats.recentActivity.map((activity) => (
+                <View key={activity.id} style={styles.activityItem}>
+                  <View
+                    style={[
+                      styles.activityIcon,
+                      {
+                        backgroundColor:
+                          activity.type === 'UDHAR' ? 'rgba(244,63,94,0.12)' : 'rgba(16,185,129,0.12)',
+                      },
+                    ]}
+                  >
+                    {activity.type === 'UDHAR' ? (
+                      <ArrowUpRight size={18} color={Colors.dark.rose} />
+                    ) : (
+                      <ArrowDownLeft size={18} color="#10b981" />
+                    )}
+                  </View>
+                  <View style={styles.activityInfo}>
+                    <Text style={styles.activityName} numberOfLines={1}>
+                      {activity.name}
+                    </Text>
+                    <Text style={styles.activityTime}>
+                      {new Date(activity.createdAt).toLocaleTimeString([], {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })}
+                    </Text>
+                  </View>
+                  <View style={styles.activityValue}>
+                    <Text
+                      style={[
+                        styles.activityAmount,
+                        { color: activity.type === 'UDHAR' ? Colors.dark.rose : '#10b981' },
+                      ]}
+                    >
+                      {activity.type === 'UDHAR' ? '-' : '+'}
+                      {formatPkr(activity.amount)}
+                    </Text>
+                    <Text style={styles.activityType}>{activity.type}</Text>
+                  </View>
+                </View>
+              ))
+            ) : (
+              <View style={styles.emptyContainer}>
+                <Clock size={34} color="rgba(255,255,255,0.15)" />
+                <Text style={styles.emptyText}>No recent activities yet</Text>
+              </View>
+            )}
+          </View>
         </View>
-      </View>
-    </ScrollView>
+      </ScrollView>
+    </SafeAreaView>
   );
 }
 
@@ -357,81 +480,120 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    padding: 20,
-    paddingTop: Platform.OS === 'ios' ? 60 : 40,
+    paddingHorizontal: 20,
+    paddingTop: 12,
+    paddingBottom: 14,
   },
   greeting: {
-    fontSize: 14,
-    color: 'rgba(255,255,255,0.5)',
+    fontSize: 13,
+    color: 'rgba(255,255,255,0.55)',
     fontWeight: '600',
   },
   businessName: {
-    fontSize: 24,
+    fontSize: 22,
     fontWeight: '900',
     color: '#fff',
-    letterSpacing: -0.5,
   },
-  profileBtn: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
+  headerActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  logoutBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 12,
+    backgroundColor: 'rgba(244,63,94,0.12)',
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.1)',
-    padding: 2,
-  },
-  avatar: {
-    flex: 1,
-    backgroundColor: 'rgba(255,255,255,0.05)',
-    borderRadius: 20,
+    borderColor: 'rgba(244,63,94,0.25)',
     alignItems: 'center',
     justifyContent: 'center',
   },
-  avatarText: {
+  content: {
+    paddingHorizontal: 20,
+    paddingBottom: 40,
+  },
+  syncBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    padding: 12,
+    borderRadius: 14,
+    backgroundColor: 'rgba(245,158,11,0.12)',
+    borderWidth: 1,
+    borderColor: 'rgba(245,158,11,0.3)',
+    marginBottom: 14,
+  },
+  syncBannerLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    flex: 1,
+  },
+  syncBannerText: {
+    color: '#fde68a',
+    fontSize: 12,
+    fontWeight: '700',
+    flex: 1,
+  },
+  errorBox: {
+    padding: 14,
+    borderRadius: 16,
+    backgroundColor: 'rgba(244,63,94,0.12)',
+    borderWidth: 1,
+    borderColor: 'rgba(244,63,94,0.3)',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 16,
+  },
+  errorText: {
+    color: '#fda4af',
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  retryBtn: {
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderRadius: 10,
+    backgroundColor: '#f43f5e',
+  },
+  retryBtnText: {
     color: '#fff',
-    fontSize: 14,
+    fontSize: 12,
     fontWeight: '800',
   },
-  content: {
-    padding: 20,
-    paddingTop: 0,
-  },
   udharCard: {
-    marginBottom: 30,
-    borderRadius: 30,
+    borderRadius: 24,
     overflow: 'hidden',
-    elevation: 10,
-    shadowColor: '#f43f5e',
-    shadowOffset: { width: 0, height: 10 },
-    shadowOpacity: 0.3,
-    shadowRadius: 20,
+    marginBottom: 22,
   },
   udharGradient: {
-    padding: 25,
+    padding: 20,
   },
   udharTop: {
     flexDirection: 'row',
     justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 20,
+    alignItems: 'flex-start',
   },
   udharLabel: {
+    color: 'rgba(255,255,255,0.8)',
     fontSize: 12,
-    color: 'rgba(255,255,255,0.7)',
     fontWeight: '700',
     textTransform: 'uppercase',
-    letterSpacing: 1,
+    letterSpacing: 0.5,
   },
   udharValue: {
-    fontSize: 32,
-    fontWeight: '900',
     color: '#fff',
+    fontSize: 30,
+    fontWeight: '900',
     marginTop: 4,
   },
   udharIcon: {
-    width: 50,
-    height: 50,
-    borderRadius: 25,
-    backgroundColor: 'rgba(255,255,255,0.2)',
+    width: 40,
+    height: 40,
+    borderRadius: 14,
+    backgroundColor: 'rgba(255,255,255,0.18)',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -439,13 +601,14 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    paddingTop: 15,
+    marginTop: 16,
+    paddingTop: 12,
     borderTopWidth: 1,
-    borderTopColor: 'rgba(255,255,255,0.1)',
+    borderTopColor: 'rgba(255,255,255,0.15)',
   },
   udharStatus: {
-    fontSize: 11,
-    color: 'rgba(255,255,255,0.6)',
+    color: 'rgba(255,255,255,0.85)',
+    fontSize: 12,
     fontWeight: '600',
   },
   udharAction: {
@@ -454,185 +617,212 @@ const styles = StyleSheet.create({
     gap: 4,
   },
   udharActionText: {
-    fontSize: 11,
     color: '#fff',
+    fontSize: 12,
     fontWeight: '800',
-    textTransform: 'uppercase',
   },
   sectionTitle: {
-    fontSize: 18,
-    fontWeight: '900',
+    fontSize: 16,
+    fontWeight: '800',
     color: '#fff',
-    marginBottom: 20,
-    letterSpacing: -0.5,
+    marginBottom: 12,
   },
-  grid: {
-    gap: 15,
-  },
-  singleColumnGrid: {
-    gap: 12,
-  },
-  gridRow: {
+  kpiGrid: {
     flexDirection: 'row',
-    gap: 15,
+    flexWrap: 'wrap',
+    gap: 10,
   },
-  cardWrapper: {
-    width: '100%',
-  },
-  card: {
-    borderRadius: 24,
-    minHeight: 110,
-    padding: 20,
+  kpiCard: {
+    width: '48.3%',
+    borderRadius: 18,
     overflow: 'hidden',
   },
-  cardContent: {
-    flex: 1,
+  kpiGradient: {
+    padding: 14,
+    minHeight: 108,
     justifyContent: 'space-between',
-    zIndex: 2,
   },
-  cardHeader: {
+  kpiLabel: {
+    color: 'rgba(255,255,255,0.8)',
+    fontSize: 11,
+    fontWeight: '700',
+    marginTop: 6,
+  },
+  kpiValue: {
+    color: '#fff',
+    fontSize: 19,
+    fontWeight: '900',
+    marginTop: 2,
+  },
+  kpiSub: {
+    color: 'rgba(255,255,255,0.75)',
+    fontSize: 10,
+    fontWeight: '600',
+    marginTop: 4,
+  },
+  trendCard: {
+    marginTop: 18,
+    backgroundColor: 'rgba(255,255,255,0.03)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.08)',
+    borderRadius: 20,
+    padding: 16,
+  },
+  trendHeader: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
+    marginBottom: 12,
   },
-  cardTitle: {
-    fontSize: 11,
-    color: 'rgba(255,255,255,0.7)',
-    fontWeight: '800',
-    textTransform: 'uppercase',
-    letterSpacing: 0.5,
-  },
-  cardValue: {
-    fontSize: 24,
-    fontWeight: '900',
+  trendTitle: {
     color: '#fff',
+    fontSize: 13,
+    fontWeight: '800',
   },
-  cardSubText: {
-    fontSize: 11,
+  legendRow: {
+    flexDirection: 'row',
+    gap: 12,
+  },
+  legendItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  dot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+  },
+  legendText: {
+    color: 'rgba(255,255,255,0.6)',
+    fontSize: 10,
     fontWeight: '700',
-    color: 'rgba(255,255,255,0.85)',
-    marginTop: 4,
   },
-  cardGlow: {
-    position: 'absolute',
-    bottom: -20,
-    right: -20,
-    width: 100,
-    height: 100,
-    borderRadius: 50,
-    zIndex: 1,
-    opacity: 0.5,
+  barRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'flex-end',
+    height: 86,
+  },
+  barCol: {
+    flex: 1,
+    alignItems: 'center',
+    gap: 6,
+  },
+  barTrack: {
+    height: 64,
+    justifyContent: 'flex-end',
+    alignItems: 'center',
+    width: 18,
+    borderRadius: 6,
+    backgroundColor: 'rgba(255,255,255,0.04)',
+    overflow: 'hidden',
+  },
+  barSeg: {
+    width: '100%',
+  },
+  barLabel: {
+    color: 'rgba(255,255,255,0.55)',
+    fontSize: 10,
+    fontWeight: '700',
   },
   actionGrid: {
-    gap: 12,
+    gap: 10,
   },
   actionCard: {
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: 'rgba(255,255,255,0.03)',
-    borderRadius: 24,
-    padding: 16,
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.06)',
+    borderColor: 'rgba(255,255,255,0.07)',
+    borderRadius: 16,
+    padding: 14,
+    gap: 12,
   },
   actionIcon: {
-    width: 52,
-    height: 52,
-    borderRadius: 16,
+    width: 42,
+    height: 42,
+    borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',
-    marginRight: 16,
-    overflow: 'hidden',
   },
   actionInfo: {
     flex: 1,
   },
   actionTitle: {
-    fontSize: 16,
-    fontWeight: '800',
     color: '#fff',
-    marginBottom: 2,
+    fontSize: 14,
+    fontWeight: '800',
   },
   actionDesc: {
+    color: 'rgba(255,255,255,0.5)',
     fontSize: 12,
-    color: 'rgba(255,255,255,0.4)',
-    fontWeight: '600',
+    marginTop: 2,
   },
   activityHeader: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    marginTop: 40,
-    marginBottom: 20,
+    marginTop: 24,
   },
   viewAllText: {
-    fontSize: 13,
-    color: Colors.dark.amber,
+    color: '#fbbf24',
+    fontSize: 12,
     fontWeight: '800',
+    marginBottom: 12,
   },
   activityList: {
-    gap: 12,
-    marginBottom: 40,
+    gap: 10,
   },
   activityItem: {
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: 'rgba(255,255,255,0.03)',
-    borderRadius: 20,
-    padding: 15,
     borderWidth: 1,
     borderColor: 'rgba(255,255,255,0.06)',
+    borderRadius: 16,
+    padding: 14,
+    gap: 12,
   },
   activityIcon: {
-    width: 44,
-    height: 44,
-    borderRadius: 14,
+    width: 40,
+    height: 40,
+    borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',
-    marginRight: 15,
   },
   activityInfo: {
     flex: 1,
   },
   activityName: {
-    fontSize: 15,
-    fontWeight: '700',
     color: '#fff',
-    marginBottom: 4,
+    fontSize: 14,
+    fontWeight: '700',
   },
   activityTime: {
+    color: 'rgba(255,255,255,0.45)',
     fontSize: 11,
-    color: 'rgba(255,255,255,0.3)',
-    fontWeight: '600',
+    marginTop: 2,
   },
   activityValue: {
     alignItems: 'flex-end',
   },
   activityAmount: {
-    fontSize: 15,
-    fontWeight: '800',
+    fontSize: 14,
+    fontWeight: '900',
   },
   activityType: {
-    fontSize: 9,
-    color: 'rgba(255,255,255,0.2)',
-    fontWeight: '900',
-    textTransform: 'uppercase',
-    marginTop: 2,
+    color: 'rgba(255,255,255,0.4)',
+    fontSize: 10,
+    fontWeight: '800',
   },
   emptyContainer: {
-    padding: 40,
+    paddingVertical: 28,
     alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: 'rgba(255,255,255,0.01)',
-    borderRadius: 30,
-    borderStyle: 'dashed',
-    borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.05)',
+    gap: 8,
   },
   emptyText: {
-    color: 'rgba(255,255,255,0.2)',
-    fontSize: 14,
-    fontWeight: '700',
-    marginTop: 10,
+    color: 'rgba(255,255,255,0.4)',
+    fontSize: 13,
   },
 });

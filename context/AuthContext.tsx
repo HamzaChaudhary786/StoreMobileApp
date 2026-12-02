@@ -1,81 +1,118 @@
-import React, { createContext, useState, useEffect, useContext } from 'react';
-import * as SecureStore from 'expo-secure-store';
-import { api, setAuthToken } from '../lib/api';
+import React, { createContext, useState, useContext, useEffect, useCallback, useRef } from 'react';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import NetInfo from '@react-native-community/netinfo';
+import { useRouter } from 'expo-router';
+import { api, setUnauthorizedHandler } from '../lib/api';
+import { mobileQueryClient, MOBILE_QUERY_KEYS } from '../lib/queryClient';
+import { flushOutbox, getOutboxItems, subscribeOutbox } from '../lib/offlineOutbox';
+
+interface User {
+  id: string;
+  email: string;
+  name: string;
+  role: string;
+}
 
 interface AuthContextType {
-  token: string | null;
-  user: any | null;
+  user: User | null;
+  loading: boolean;
+  isOffline: boolean;
+  pendingOutboxCount: number;
   login: (email: string, password: string) => Promise<void>;
   logout: () => Promise<void>;
-  loading: boolean;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
-export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [token, setToken] = useState<string | null>(null);
-  const [user, setUser] = useState<any | null>(null);
+export function AuthProvider({ children }: { children: React.ReactNode }) {
+  const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
+  const [isOffline, setIsOffline] = useState(false);
+  const [pendingOutboxCount, setPendingOutboxCount] = useState(0);
+  const router = useRouter();
+  const userRef = useRef<User | null>(null);
+  userRef.current = user;
+
+  const logout = useCallback(async () => {
+    await Promise.all([AsyncStorage.removeItem('token'), AsyncStorage.removeItem('user')]);
+    mobileQueryClient.clear();
+    setUser(null);
+    router.replace('/login');
+  }, [router]);
 
   useEffect(() => {
-    loadStoredData();
+    setUnauthorizedHandler(logout);
+    return () => setUnauthorizedHandler(null);
+  }, [logout]);
+
+  useEffect(() => {
+    async function loadStorageData() {
+      try {
+        const [storedUser, storedToken, outboxItems] = await Promise.all([
+          AsyncStorage.getItem('user'),
+          AsyncStorage.getItem('token'),
+          getOutboxItems(),
+        ]);
+        setPendingOutboxCount(outboxItems.length);
+        if (storedUser && storedToken) {
+          setUser(JSON.parse(storedUser));
+        }
+      } catch (e) {
+        console.error('Failed to load auth data', e);
+      } finally {
+        setLoading(false);
+      }
+    }
+    loadStorageData();
+
+    const unsubOutbox = subscribeOutbox((count) => setPendingOutboxCount(count));
+    const unsubNet = NetInfo.addEventListener(async (state) => {
+      const offline = state.isConnected === false || state.isInternetReachable === false;
+      setIsOffline(offline);
+      if (!offline && userRef.current) {
+        const res = await flushOutbox();
+        if (res.synced > 0) {
+          mobileQueryClient.invalidateQueries({ queryKey: MOBILE_QUERY_KEYS.stats });
+          mobileQueryClient.invalidateQueries({ queryKey: MOBILE_QUERY_KEYS.products });
+          mobileQueryClient.invalidateQueries({ queryKey: MOBILE_QUERY_KEYS.customers });
+        }
+      }
+    });
+
+    return () => {
+      unsubOutbox();
+      unsubNet();
+    };
   }, []);
 
-  const loadStoredData = async () => {
-    try {
-      const storedToken = await SecureStore.getItemAsync('authToken');
-      const storedUser = await SecureStore.getItemAsync('user');
-      
-      if (storedToken) {
-        setAuthToken(storedToken);
-        setToken(storedToken);
-      }
-      
-      if (storedUser) {
-        setUser(JSON.parse(storedUser));
-      }
-    } catch (error) {
-      console.error('Failed to load stored auth data', error);
-    } finally {
-      setLoading(false);
-    }
-  };
-
   const login = async (email: string, password: string) => {
-    try {
-      const response = await api.post('/auth/login', { email, password });
-      const { token: newTok, admin } = response.data;
+    const response = await api.post('/auth/login', { email, password });
+    const { access_token, user: userData } = response.data;
 
-      setAuthToken(newTok);
-      await SecureStore.setItemAsync('authToken', newTok);
-      await SecureStore.setItemAsync('user', JSON.stringify(admin));
-
-      setToken(newTok);
-      setUser(admin);
-    } catch (error) {
-      throw error;
+    if (userData?.role && userData.role !== 'ADMIN') {
+      throw new Error('Admin privileges required for Store Management.');
     }
-  };
 
-  const logout = async () => {
-    setAuthToken(null);
-    await SecureStore.deleteItemAsync('authToken');
-    await SecureStore.deleteItemAsync('user');
-    setToken(null);
-    setUser(null);
+    await Promise.all([
+      AsyncStorage.setItem('token', access_token),
+      AsyncStorage.setItem('user', JSON.stringify(userData)),
+    ]);
+
+    setUser(userData);
+    router.replace('/(tabs)');
   };
 
   return (
-    <AuthContext.Provider value={{ token, user, login, logout, loading }}>
+    <AuthContext.Provider value={{ user, loading, isOffline, pendingOutboxCount, login, logout }}>
       {children}
     </AuthContext.Provider>
   );
-};
+}
 
-export const useAuth = () => {
+export function useAuth() {
   const context = useContext(AuthContext);
   if (context === undefined) {
     throw new Error('useAuth must be used within an AuthProvider');
   }
   return context;
-};
+}

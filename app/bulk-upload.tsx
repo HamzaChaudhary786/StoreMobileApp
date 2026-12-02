@@ -1,310 +1,281 @@
 import React, { useState } from 'react';
-import { StyleSheet, View, Text, TouchableOpacity, ScrollView, Alert, ActivityIndicator } from 'react-native';
-import { Stack, useRouter } from 'expo-router';
-import { api } from '../lib/api';
-import { Colors } from '../constants/theme';
-import { Upload, FileText, Download, ChevronLeft, CheckCircle2, AlertCircle } from 'lucide-react-native';
+import {
+  StyleSheet,
+  View,
+  Text,
+  TouchableOpacity,
+  ActivityIndicator,
+  Alert,
+  ScrollView,
+} from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import * as DocumentPicker from 'expo-document-picker';
-import { LinearGradient } from 'expo-linear-gradient';
+import * as FileSystem from 'expo-file-system/legacy';
+import * as Sharing from 'expo-sharing';
+import { useQueryClient } from '@tanstack/react-query';
+import { useRouter } from 'expo-router';
+import { ChevronLeft, Upload, FileSpreadsheet, Info, Download } from 'lucide-react-native';
+import { api } from '../lib/api';
+import { MOBILE_QUERY_KEYS } from '../lib/queryClient';
+
+const SAMPLE_CSV =
+  'name,sku,buyPrice,salePrice,stock,unit,minStockLevel,categoryName\n' +
+  'Tapal Danedar 900g,TAPAL900,1450,1580,25,pcs,5,Beverages\n' +
+  'Basmati Rice Super,RICE01,320,360,100,kg,15,Grains\n' +
+  'Dalda Cooking Oil 1L,DALDA1L,520,560,40,liter,8,Grocery\n';
 
 export default function BulkUploadScreen() {
   const router = useRouter();
-  const [file, setFile] = useState<any>(null);
-  const [loading, setLoading] = useState(false);
-  const [success, setSuccess] = useState(false);
+  const queryClient = useQueryClient();
+  const [selectedFile, setSelectedFile] = useState<DocumentPicker.DocumentPickerAsset | null>(null);
+  const [uploading, setUploading] = useState(false);
 
-  const pickDocument = async () => {
+  const pickCsvFile = async () => {
     try {
       const result = await DocumentPicker.getDocumentAsync({
-        type: 'text/comma-separated-values',
+        type: [
+          'text/csv',
+          'text/comma-separated-values',
+          'application/csv',
+          'application/vnd.ms-excel',
+          'text/plain',
+          '*/*',
+        ],
         copyToCacheDirectory: true,
       });
-
-      if (!result.canceled) {
-        setFile(result.assets[0]);
-        setSuccess(false);
+      if (result.canceled || !result.assets?.[0]) return;
+      const asset = result.assets[0];
+      if (!asset.name?.toLowerCase().endsWith('.csv') && !asset.mimeType?.includes('csv')) {
+        Alert.alert('Check File', 'Please make sure the selected file is a valid .csv spreadsheet.');
       }
-    } catch (err) {
-      console.error('Error picking document', err);
+      setSelectedFile(asset);
+    } catch {
+      Alert.alert('Error', 'Unable to open file picker');
+    }
+  };
+
+  const handleShareSampleCsv = async () => {
+    try {
+      const targetUri = `${FileSystem.cacheDirectory}store_sample_products.csv`;
+      await FileSystem.writeAsStringAsync(targetUri, SAMPLE_CSV, { encoding: FileSystem.EncodingType.UTF8 });
+      if (await Sharing.isAvailableAsync()) {
+        await Sharing.shareAsync(targetUri, {
+          mimeType: 'text/csv',
+          dialogTitle: 'Sample Products CSV Template',
+        });
+      } else {
+        Alert.alert('Saved', `Sample template created at ${targetUri}`);
+      }
+    } catch {
+      Alert.alert('Error', 'Failed to create sample CSV template');
     }
   };
 
   const handleUpload = async () => {
-    if (!file) return;
-
-    setLoading(true);
-    const formData = new FormData();
-    
-    // In React Native, FormData needs this specific structure for files
-    formData.append('file', {
-      uri: file.uri,
-      name: file.name,
-      type: 'text/csv',
-    } as any);
-
+    if (!selectedFile) return;
+    setUploading(true);
     try {
-      await api.post('/products/bulk-csv-upload', formData, {
-        headers: {
-          'Content-Type': 'multipart/form-data',
-        },
+      const formData = new FormData();
+      formData.append('file', {
+        uri: selectedFile.uri,
+        name: selectedFile.name || 'products.csv',
+        type: selectedFile.mimeType || 'text/csv',
+      } as any);
+
+      const res = await api.post('/products/bulk-upload', formData, {
+        headers: { 'Content-Type': 'multipart/form-data' },
       });
-      setSuccess(true);
-      setFile(null);
-      Alert.alert("Success", "Products imported successfully!");
+
+      queryClient.invalidateQueries({ queryKey: MOBILE_QUERY_KEYS.products });
+      queryClient.invalidateQueries({ queryKey: MOBILE_QUERY_KEYS.categories });
+      queryClient.invalidateQueries({ queryKey: MOBILE_QUERY_KEYS.stats });
+
+      Alert.alert('Import Complete', res.data?.message || 'Products imported successfully!');
+      setSelectedFile(null);
+      router.back();
     } catch (error: any) {
-      console.error('Upload failed', error);
-      Alert.alert("Error", error.response?.data?.message || "Failed to upload CSV");
+      Alert.alert('Upload Failed', error?.response?.data?.message || 'Could not parse CSV file');
     } finally {
-      setLoading(false);
+      setUploading(false);
     }
   };
 
   return (
-    <View style={styles.container}>
-      <Stack.Screen options={{ 
-        title: 'Bulk Import',
-        headerShown: false
-      }} />
-
-      <LinearGradient colors={['#1e1b4b', '#0c0c14']} style={styles.header}>
-        <TouchableOpacity style={styles.backBtn} onPress={() => router.back()}>
+    <SafeAreaView style={styles.container} edges={['top']}>
+      <View style={styles.header}>
+        <TouchableOpacity onPress={() => router.back()} style={styles.backBtn}>
           <ChevronLeft size={24} color="#fff" />
         </TouchableOpacity>
         <View style={styles.headerTitleContainer}>
-          <Text style={styles.headerTitle}>Bulk Import</Text>
-          <Text style={styles.headerSubtitle}>Upload CSV Inventory</Text>
+          <Text style={styles.headerTitle}>Bulk CSV Import</Text>
+          <Text style={styles.headerSubtitle}>Fast catalog onboarding</Text>
         </View>
-      </LinearGradient>
+      </View>
 
-      <ScrollView contentContainerStyle={styles.content}>
+      <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
         <View style={styles.card}>
-          <View style={styles.uploadArea}>
+          <TouchableOpacity style={styles.uploadArea} onPress={pickCsvFile} activeOpacity={0.8}>
             <View style={styles.iconCircle}>
-              {success ? (
-                <CheckCircle2 size={40} color="#10b981" />
-              ) : (
-                <Upload size={40} color={file ? '#6366f1' : 'rgba(255,255,255,0.2)'} />
-              )}
+              <FileSpreadsheet size={34} color="#f59e0b" />
             </View>
             <Text style={styles.uploadTitle}>
-              {file ? file.name : "Select CSV File"}
+              {selectedFile ? selectedFile.name : 'Tap to Choose CSV File'}
             </Text>
             <Text style={styles.uploadSubtitle}>
-              {file ? `${(file.size / 1024).toFixed(1)} KB` : "Excel or CSV format supported"}
+              {selectedFile?.size
+                ? `${Math.max(1, Math.round(selectedFile.size / 1024))} KB ready to upload`
+                : 'Supports .csv exported from Excel or Google Sheets'}
             </Text>
-
-            <TouchableOpacity style={styles.selectBtn} onPress={pickDocument}>
-              <Text style={styles.selectBtnText}>{file ? "Change File" : "Choose File"}</Text>
-            </TouchableOpacity>
-          </View>
+            <View style={styles.selectBtn}>
+              <Text style={styles.selectBtnText}>{selectedFile ? 'Change File' : 'Browse Files'}</Text>
+            </View>
+          </TouchableOpacity>
 
           <View style={styles.guideBox}>
             <View style={styles.guideHeader}>
-              <Text style={styles.guideTitle}>Required Columns</Text>
-              <FileText size={16} color="rgba(255,255,255,0.4)" />
+              <Text style={styles.guideTitle}>Required CSV Columns</Text>
+              <TouchableOpacity style={styles.sampleBtn} onPress={handleShareSampleCsv}>
+                <Download size={13} color="#fbbf24" />
+                <Text style={styles.sampleBtnText}>Sample CSV</Text>
+              </TouchableOpacity>
             </View>
             <Text style={styles.guideText}>
-              • Name (Product Name){'\n'}
-              • BuyPrice (Purchase Cost){'\n'}
-              • SalePrice (Retail Price){'\n'}
-              • Unit (kg, pcs, liter, etc.){'\n'}
-              • PiecesPerUnit (for bulk items)
+              name, sku, buyPrice, salePrice, stock, unit, minStockLevel, categoryName
             </Text>
           </View>
 
-          <TouchableOpacity 
-            style={[styles.uploadBtn, (!file || loading) && styles.disabledBtn]} 
+          <TouchableOpacity
+            style={[styles.uploadBtn, (!selectedFile || uploading) && styles.disabledBtn]}
+            disabled={!selectedFile || uploading}
             onPress={handleUpload}
-            disabled={!file || loading}
           >
-            {loading ? (
+            {uploading ? (
               <ActivityIndicator color="#fff" />
             ) : (
               <>
-                <Text style={styles.uploadBtnText}>Start Import</Text>
-                <CheckCircle2 size={18} color="#fff" />
+                <Upload size={19} color="#fff" />
+                <Text style={styles.uploadBtnText}>Upload & Import</Text>
               </>
             )}
           </TouchableOpacity>
         </View>
 
         <View style={styles.infoCard}>
-          <AlertCircle size={20} color={Colors.dark.amber} />
+          <Info size={18} color="#fbbf24" />
           <Text style={styles.infoText}>
-            Categories mentioned in the CSV will be automatically created if they don't already exist in your system.
+            Missing categories in the CSV are created automatically, and existing SKUs update without duplicating items.
           </Text>
         </View>
       </ScrollView>
-    </View>
+    </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: '#0c0c14',
-  },
+  container: { flex: 1, backgroundColor: '#0c0c14' },
   header: {
-    paddingTop: 60,
-    paddingBottom: 30,
-    paddingHorizontal: 20,
     flexDirection: 'row',
     alignItems: 'center',
-    borderBottomLeftRadius: 30,
-    borderBottomRightRadius: 30,
+    padding: 18,
+    backgroundColor: '#151722',
   },
   backBtn: {
-    width: 44,
-    height: 44,
-    borderRadius: 15,
-    backgroundColor: 'rgba(255,255,255,0.1)',
+    width: 40,
+    height: 40,
+    borderRadius: 12,
+    backgroundColor: 'rgba(255,255,255,0.06)',
     alignItems: 'center',
     justifyContent: 'center',
-    marginRight: 15,
+    marginRight: 14,
   },
-  headerTitleContainer: {
-    flex: 1,
-  },
-  headerTitle: {
-    fontSize: 24,
-    fontWeight: '900',
-    color: '#fff',
-    letterSpacing: -0.5,
-  },
-  headerSubtitle: {
-    fontSize: 12,
-    color: 'rgba(255,255,255,0.5)',
-    fontWeight: '700',
-    textTransform: 'uppercase',
-    marginTop: 2,
-  },
-  content: {
-    padding: 20,
-    paddingBottom: 40,
-  },
+  headerTitleContainer: { flex: 1 },
+  headerTitle: { fontSize: 21, fontWeight: '900', color: '#fff' },
+  headerSubtitle: { fontSize: 11, color: 'rgba(255,255,255,0.5)', fontWeight: '700', marginTop: 2 },
+  content: { padding: 18, paddingBottom: 40 },
   card: {
     backgroundColor: 'rgba(255,255,255,0.03)',
-    borderRadius: 32,
-    padding: 25,
+    borderRadius: 24,
+    padding: 20,
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.06)',
-    alignItems: 'center',
+    borderColor: 'rgba(255,255,255,0.07)',
   },
   uploadArea: {
     alignItems: 'center',
     width: '100%',
-    paddingVertical: 20,
+    paddingVertical: 24,
+    paddingHorizontal: 14,
     borderWidth: 2,
-    borderColor: 'rgba(255,255,255,0.05)',
+    borderColor: 'rgba(255,255,255,0.1)',
     borderStyle: 'dashed',
-    borderRadius: 24,
-    marginBottom: 25,
-  },
-  iconCircle: {
-    width: 80,
-    height: 80,
-    borderRadius: 40,
-    backgroundColor: 'rgba(255,255,255,0.03)',
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 15,
-  },
-  uploadTitle: {
-    fontSize: 18,
-    fontWeight: '800',
-    color: '#fff',
-    textAlign: 'center',
-  },
-  uploadSubtitle: {
-    fontSize: 12,
-    color: 'rgba(255,255,255,0.4)',
-    fontWeight: '600',
-    marginTop: 4,
+    borderRadius: 20,
     marginBottom: 20,
   },
+  iconCircle: {
+    width: 68,
+    height: 68,
+    borderRadius: 34,
+    backgroundColor: 'rgba(245,158,11,0.12)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 14,
+  },
+  uploadTitle: { fontSize: 16, fontWeight: '800', color: '#fff', textAlign: 'center' },
+  uploadSubtitle: { fontSize: 12, color: 'rgba(255,255,255,0.5)', marginTop: 4, marginBottom: 16, textAlign: 'center' },
   selectBtn: {
-    backgroundColor: 'rgba(255,255,255,0.05)',
-    paddingHorizontal: 20,
+    backgroundColor: 'rgba(255,255,255,0.07)',
+    paddingHorizontal: 18,
     paddingVertical: 10,
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.1)',
+    borderRadius: 12,
   },
-  selectBtnText: {
-    color: '#fff',
-    fontSize: 13,
-    fontWeight: '800',
-  },
+  selectBtnText: { color: '#fff', fontSize: 13, fontWeight: '800' },
   guideBox: {
     width: '100%',
-    backgroundColor: 'rgba(99,102,241,0.05)',
-    padding: 20,
-    borderRadius: 24,
+    backgroundColor: 'rgba(99,102,241,0.08)',
+    padding: 16,
+    borderRadius: 16,
     borderWidth: 1,
-    borderColor: 'rgba(99,102,241,0.1)',
-    marginBottom: 25,
+    borderColor: 'rgba(99,102,241,0.2)',
+    marginBottom: 20,
   },
   guideHeader: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    marginBottom: 10,
+    marginBottom: 8,
   },
-  guideTitle: {
-    fontSize: 12,
-    fontWeight: '900',
-    color: '#6366f1',
-    textTransform: 'uppercase',
-    letterSpacing: 1,
+  guideTitle: { fontSize: 11, fontWeight: '900', color: '#818cf8', textTransform: 'uppercase' },
+  sampleBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: 'rgba(245,158,11,0.14)',
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 9,
   },
-  guideText: {
-    fontSize: 13,
-    color: 'rgba(255,255,255,0.5)',
-    lineHeight: 22,
-    fontWeight: '500',
-  },
+  sampleBtnText: { color: '#fbbf24', fontSize: 11, fontWeight: '800' },
+  guideText: { fontSize: 12, color: 'rgba(255,255,255,0.75)', lineHeight: 19, fontWeight: '600' },
   uploadBtn: {
     width: '100%',
-    height: 64,
-    borderRadius: 22,
+    height: 54,
+    borderRadius: 16,
     backgroundColor: '#6366f1',
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 10,
-    shadowColor: '#6366f1',
-    shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: 0.3,
-    shadowRadius: 15,
-    elevation: 8,
   },
-  disabledBtn: {
-    backgroundColor: 'rgba(255,255,255,0.05)',
-    shadowOpacity: 0,
-    elevation: 0,
-  },
-  uploadBtnText: {
-    color: '#fff',
-    fontSize: 16,
-    fontWeight: '900',
-    textTransform: 'uppercase',
-    letterSpacing: 1,
-  },
+  disabledBtn: { opacity: 0.45 },
+  uploadBtnText: { color: '#fff', fontSize: 15, fontWeight: '900', textTransform: 'uppercase' },
   infoCard: {
     flexDirection: 'row',
-    gap: 12,
-    marginTop: 20,
-    padding: 15,
-    backgroundColor: 'rgba(245,158,11,0.05)',
-    borderRadius: 20,
+    gap: 10,
+    marginTop: 16,
+    padding: 14,
+    backgroundColor: 'rgba(245,158,11,0.08)',
+    borderRadius: 16,
     borderWidth: 1,
-    borderColor: 'rgba(245,158,11,0.1)',
+    borderColor: 'rgba(245,158,11,0.18)',
   },
-  infoText: {
-    flex: 1,
-    fontSize: 12,
-    color: 'rgba(245,158,11,0.7)',
-    fontWeight: '600',
-    lineHeight: 18,
-  }
+  infoText: { flex: 1, fontSize: 12, color: 'rgba(255,255,255,0.75)', lineHeight: 18 },
 });

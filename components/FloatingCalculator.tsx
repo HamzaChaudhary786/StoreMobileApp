@@ -1,194 +1,264 @@
-import React, { useState } from 'react';
-import { View, Text, TouchableOpacity, StyleSheet, Dimensions, Modal } from 'react-native';
+import React, { useState, useEffect } from 'react';
+import { View, Text, TouchableOpacity, StyleSheet, Modal, useWindowDimensions } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, { useAnimatedStyle, useSharedValue, withSpring } from 'react-native-reanimated';
 import { Calculator, X } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import * as Haptics from 'expo-haptics';
 
-const { width, height } = Dimensions.get('window');
-const BUTTON_SIZE = 60;
+const BUTTON_SIZE = 56;
+
+function applyOp(a: number, b: number, op: string): number {
+  switch (op) {
+    case '+':
+      return a + b;
+    case '-':
+      return a - b;
+    case '*':
+      return a * b;
+    case '/':
+      return b === 0 ? NaN : a / b;
+    default:
+      return b;
+  }
+}
+
+function formatNum(n: number): string {
+  if (!Number.isFinite(n)) return 'Error';
+  const rounded = Math.round(n * 100000) / 100000;
+  return String(rounded);
+}
 
 export function FloatingCalculator() {
+  const { width, height } = useWindowDimensions();
+  const insets = useSafeAreaInsets();
+
   const [isOpen, setIsOpen] = useState(false);
   const [display, setDisplay] = useState('0');
-  const [equation, setEquation] = useState('');
-  
-  const insets = useSafeAreaInsets();
-  const isDragging = useSharedValue(false);
-  const translateX = useSharedValue(width - BUTTON_SIZE - 20); // Initial position bottom right
-  const translateY = useSharedValue(height - insets.bottom - BUTTON_SIZE - 100);
+  const [storedValue, setStoredValue] = useState<number | null>(null);
+  const [pendingOp, setPendingOp] = useState<string | null>(null);
+  const [overwriteNext, setOverwriteNext] = useState(false);
+
+  const translateX = useSharedValue(Math.max(16, width - BUTTON_SIZE - 18));
+  const translateY = useSharedValue(Math.max(80, height - insets.bottom - BUTTON_SIZE - 96));
+
+  useEffect(() => {
+    translateX.value = Math.min(Math.max(16, translateX.value), Math.max(16, width - BUTTON_SIZE - 16));
+    translateY.value = Math.min(
+      Math.max(insets.top + 16, translateY.value),
+      Math.max(80, height - insets.bottom - BUTTON_SIZE - 80)
+    );
+  }, [width, height, insets.top, insets.bottom, translateX, translateY]);
 
   const panGesture = Gesture.Pan()
-    .onStart(() => {
-      isDragging.value = true;
-    })
     .onUpdate((event) => {
       translateX.value = event.absoluteX - BUTTON_SIZE / 2;
       translateY.value = event.absoluteY - BUTTON_SIZE / 2;
     })
     .onEnd((event) => {
-      isDragging.value = false;
-      // Snap to edges or stay within bounds
       let targetX = event.absoluteX - BUTTON_SIZE / 2;
       let targetY = event.absoluteY - BUTTON_SIZE / 2;
 
-      // X bounds
-      if (targetX < 20) targetX = 20;
-      if (targetX > width - BUTTON_SIZE - 20) targetX = width - BUTTON_SIZE - 20;
-      
-      // Y bounds
-      if (targetY < insets.top + 20) targetY = insets.top + 20;
-      if (targetY > height - insets.bottom - BUTTON_SIZE - 20) targetY = height - insets.bottom - BUTTON_SIZE - 20;
+      targetX = Math.max(16, Math.min(targetX, width - BUTTON_SIZE - 16));
+      targetY = Math.max(insets.top + 16, Math.min(targetY, height - insets.bottom - BUTTON_SIZE - 16));
 
-      translateX.value = withSpring(targetX, { damping: 15 });
-      translateY.value = withSpring(targetY, { damping: 15 });
+      translateX.value = withSpring(targetX, { damping: 16 });
+      translateY.value = withSpring(targetY, { damping: 16 });
     })
-    .runOnJS(true); // Required for some older gesture handler setups, but safe to include
+    .runOnJS(true);
 
-  const animatedStyle = useAnimatedStyle(() => {
-    return {
-      transform: [
-        { translateX: translateX.value },
-        { translateY: translateY.value },
-      ],
-    };
-  });
+  const animatedStyle = useAnimatedStyle(() => ({
+    transform: [{ translateX: translateX.value }, { translateY: translateY.value }],
+  }));
 
-  const handleNumber = (num: string) => {
-    setDisplay((prev) => (prev === '0' ? num : prev + num));
+  const tapFeedback = () => {
+    Haptics.selectionAsync().catch(() => {});
   };
 
-  const handleOperator = (op: string) => {
-    setEquation(display + ' ' + op + ' ');
-    setDisplay('0');
-  };
-
-  const handleEqual = () => {
-    try {
-      const fullEquation = equation + display;
-      const cleanEq = fullEquation.replace(/×/g, '*').replace(/÷/g, '/');
-      // eslint-disable-next-line no-eval
-      const result = eval(cleanEq);
-      setDisplay(String(result));
-      setEquation('');
-    } catch (e) {
-      setDisplay('Error');
-      setEquation('');
+  const handleNumber = (char: string) => {
+    tapFeedback();
+    if (display === 'Error') {
+      setDisplay(char === '.' ? '0.' : char);
+      setOverwriteNext(false);
+      return;
+    }
+    if (overwriteNext) {
+      setDisplay(char === '.' ? '0.' : char);
+      setOverwriteNext(false);
+      return;
+    }
+    if (char === '.' && display.includes('.')) return;
+    if (display === '0' && char !== '.') {
+      setDisplay(char);
+    } else {
+      setDisplay(display + char);
     }
   };
 
+  const handleOperator = (op: string) => {
+    tapFeedback();
+    const current = parseFloat(display);
+    if (Number.isNaN(current)) return;
+
+    if (storedValue !== null && pendingOp && !overwriteNext) {
+      const res = applyOp(storedValue, current, pendingOp);
+      if (!Number.isFinite(res)) {
+        setDisplay('Error');
+        setStoredValue(null);
+        setPendingOp(null);
+        return;
+      }
+      setStoredValue(res);
+      setDisplay(formatNum(res));
+    } else {
+      setStoredValue(current);
+    }
+    setPendingOp(op);
+    setOverwriteNext(true);
+  };
+
+  const handleEqual = () => {
+    tapFeedback();
+    if (storedValue === null || !pendingOp) return;
+    const current = parseFloat(display);
+    if (Number.isNaN(current)) return;
+    const res = applyOp(storedValue, current, pendingOp);
+    setDisplay(formatNum(res));
+    setStoredValue(null);
+    setPendingOp(null);
+    setOverwriteNext(true);
+  };
+
+  const handlePercent = () => {
+    tapFeedback();
+    const current = parseFloat(display);
+    if (Number.isNaN(current)) return;
+    const val = storedValue !== null ? (storedValue * current) / 100 : current / 100;
+    setDisplay(formatNum(val));
+  };
+
   const handleClear = () => {
+    tapFeedback();
     setDisplay('0');
-    setEquation('');
+    setStoredValue(null);
+    setPendingOp(null);
+    setOverwriteNext(false);
   };
 
   const handleDelete = () => {
+    tapFeedback();
+    if (overwriteNext || display === 'Error') {
+      setDisplay('0');
+      setOverwriteNext(false);
+      return;
+    }
     setDisplay((prev) => (prev.length > 1 ? prev.slice(0, -1) : '0'));
   };
 
-  // The floating button
+  const opSymbol = pendingOp === '*' ? '×' : pendingOp === '/' ? '÷' : pendingOp || '';
+
   return (
     <>
       <GestureDetector gesture={panGesture}>
         <Animated.View style={[styles.floatingButtonContainer, animatedStyle]}>
-          <TouchableOpacity 
-            style={styles.floatingButton} 
-            onPress={() => setIsOpen(true)}
-            activeOpacity={0.8}
+          <TouchableOpacity
+            style={styles.floatingButton}
+            onPress={() => {
+              tapFeedback();
+              setIsOpen(true);
+            }}
+            activeOpacity={0.85}
+            accessibilityLabel="Open calculator"
           >
-            <Calculator size={28} color="#fff" />
+            <Calculator size={25} color="#0a0a0f" />
           </TouchableOpacity>
         </Animated.View>
       </GestureDetector>
 
-      {/* Calculator Modal */}
-      <Modal visible={isOpen} transparent animationType="slide">
+      <Modal visible={isOpen} transparent animationType="fade" onRequestClose={() => setIsOpen(false)}>
         <View style={styles.modalOverlay}>
           <View style={styles.calculatorContainer}>
             <View style={styles.header}>
               <View style={styles.headerTitle}>
-                <Calculator size={18} color="#666" />
-                <Text style={styles.headerText}>Calculator</Text>
+                <Calculator size={18} color="#fbbf24" />
+                <Text style={styles.headerText}>Quick Calculator</Text>
               </View>
               <TouchableOpacity onPress={() => setIsOpen(false)} style={styles.closeBtn}>
-                <X size={24} color="#666" />
+                <X size={22} color="#94a3b8" />
               </TouchableOpacity>
             </View>
 
             <View style={styles.displayContainer}>
-              <Text style={styles.equationText} numberOfLines={1}>{equation}</Text>
-              <Text style={styles.displayText} numberOfLines={1}>{display}</Text>
+              <Text style={styles.equationText} numberOfLines={1}>
+                {storedValue !== null ? `${formatNum(storedValue)} ${opSymbol}` : ''}
+              </Text>
+              <Text style={styles.displayText} numberOfLines={1} adjustsFontSizeToFit>
+                {display}
+              </Text>
             </View>
 
             <View style={styles.buttonRow}>
-              <TouchableOpacity style={[styles.calcBtn, styles.btnRed]} onPress={handleClear}>
-                <Text style={styles.btnTextRed}>AC</Text>
+              <TouchableOpacity style={[styles.calcBtn, styles.btnDanger]} onPress={handleClear}>
+                <Text style={styles.btnTextDanger}>AC</Text>
               </TouchableOpacity>
-              <TouchableOpacity style={[styles.calcBtn, styles.btnGray]} onPress={handleDelete}>
-                <Text style={styles.btnTextDark}>DEL</Text>
+              <TouchableOpacity style={[styles.calcBtn, styles.btnMuted]} onPress={handleDelete}>
+                <Text style={styles.btnTextLight}>DEL</Text>
               </TouchableOpacity>
-              <TouchableOpacity style={[styles.calcBtn, styles.btnBlue]} onPress={() => handleOperator('/')}>
-                <Text style={styles.btnTextBlue}>÷</Text>
+              <TouchableOpacity style={[styles.calcBtn, styles.btnMuted]} onPress={handlePercent}>
+                <Text style={styles.btnTextLight}>%</Text>
               </TouchableOpacity>
-            </View>
-
-            <View style={styles.buttonRow}>
-              <TouchableOpacity style={[styles.calcBtn, styles.btnLight]} onPress={() => handleNumber('7')}>
-                <Text style={styles.btnTextDark}>7</Text>
-              </TouchableOpacity>
-              <TouchableOpacity style={[styles.calcBtn, styles.btnLight]} onPress={() => handleNumber('8')}>
-                <Text style={styles.btnTextDark}>8</Text>
-              </TouchableOpacity>
-              <TouchableOpacity style={[styles.calcBtn, styles.btnLight]} onPress={() => handleNumber('9')}>
-                <Text style={styles.btnTextDark}>9</Text>
-              </TouchableOpacity>
-              <TouchableOpacity style={[styles.calcBtn, styles.btnBlue]} onPress={() => handleOperator('*')}>
-                <Text style={styles.btnTextBlue}>×</Text>
+              <TouchableOpacity style={[styles.calcBtn, styles.btnOp]} onPress={() => handleOperator('/')}>
+                <Text style={styles.btnTextOp}>÷</Text>
               </TouchableOpacity>
             </View>
 
             <View style={styles.buttonRow}>
-              <TouchableOpacity style={[styles.calcBtn, styles.btnLight]} onPress={() => handleNumber('4')}>
-                <Text style={styles.btnTextDark}>4</Text>
-              </TouchableOpacity>
-              <TouchableOpacity style={[styles.calcBtn, styles.btnLight]} onPress={() => handleNumber('5')}>
-                <Text style={styles.btnTextDark}>5</Text>
-              </TouchableOpacity>
-              <TouchableOpacity style={[styles.calcBtn, styles.btnLight]} onPress={() => handleNumber('6')}>
-                <Text style={styles.btnTextDark}>6</Text>
-              </TouchableOpacity>
-              <TouchableOpacity style={[styles.calcBtn, styles.btnBlue]} onPress={() => handleOperator('-')}>
-                <Text style={styles.btnTextBlue}>-</Text>
+              {['7', '8', '9'].map((d) => (
+                <TouchableOpacity key={d} style={[styles.calcBtn, styles.btnDigit]} onPress={() => handleNumber(d)}>
+                  <Text style={styles.btnTextLight}>{d}</Text>
+                </TouchableOpacity>
+              ))}
+              <TouchableOpacity style={[styles.calcBtn, styles.btnOp]} onPress={() => handleOperator('*')}>
+                <Text style={styles.btnTextOp}>×</Text>
               </TouchableOpacity>
             </View>
 
             <View style={styles.buttonRow}>
-              <TouchableOpacity style={[styles.calcBtn, styles.btnLight]} onPress={() => handleNumber('1')}>
-                <Text style={styles.btnTextDark}>1</Text>
-              </TouchableOpacity>
-              <TouchableOpacity style={[styles.calcBtn, styles.btnLight]} onPress={() => handleNumber('2')}>
-                <Text style={styles.btnTextDark}>2</Text>
-              </TouchableOpacity>
-              <TouchableOpacity style={[styles.calcBtn, styles.btnLight]} onPress={() => handleNumber('3')}>
-                <Text style={styles.btnTextDark}>3</Text>
-              </TouchableOpacity>
-              <TouchableOpacity style={[styles.calcBtn, styles.btnBlue]} onPress={() => handleOperator('+')}>
-                <Text style={styles.btnTextBlue}>+</Text>
+              {['4', '5', '6'].map((d) => (
+                <TouchableOpacity key={d} style={[styles.calcBtn, styles.btnDigit]} onPress={() => handleNumber(d)}>
+                  <Text style={styles.btnTextLight}>{d}</Text>
+                </TouchableOpacity>
+              ))}
+              <TouchableOpacity style={[styles.calcBtn, styles.btnOp]} onPress={() => handleOperator('-')}>
+                <Text style={styles.btnTextOp}>-</Text>
               </TouchableOpacity>
             </View>
 
             <View style={styles.buttonRow}>
-              <TouchableOpacity style={[styles.calcBtn, styles.btnLight, { flex: 2 }]} onPress={() => handleNumber('0')}>
-                <Text style={styles.btnTextDark}>0</Text>
+              {['1', '2', '3'].map((d) => (
+                <TouchableOpacity key={d} style={[styles.calcBtn, styles.btnDigit]} onPress={() => handleNumber(d)}>
+                  <Text style={styles.btnTextLight}>{d}</Text>
+                </TouchableOpacity>
+              ))}
+              <TouchableOpacity style={[styles.calcBtn, styles.btnOp]} onPress={() => handleOperator('+')}>
+                <Text style={styles.btnTextOp}>+</Text>
               </TouchableOpacity>
-              <TouchableOpacity style={[styles.calcBtn, styles.btnLight]} onPress={() => handleNumber('.')}>
-                <Text style={styles.btnTextDark}>.</Text>
+            </View>
+
+            <View style={styles.buttonRow}>
+              <TouchableOpacity
+                style={[styles.calcBtn, styles.btnDigit, { flex: 2, aspectRatio: undefined }]}
+                onPress={() => handleNumber('0')}
+              >
+                <Text style={styles.btnTextLight}>0</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={[styles.calcBtn, styles.btnDigit]} onPress={() => handleNumber('.')}>
+                <Text style={styles.btnTextLight}>.</Text>
               </TouchableOpacity>
               <TouchableOpacity style={[styles.calcBtn, styles.btnPrimary]} onPress={handleEqual}>
-                <Text style={styles.btnTextLight}>=</Text>
+                <Text style={styles.btnTextDark}>=</Text>
               </TouchableOpacity>
             </View>
-
           </View>
         </View>
       </Modal>
@@ -205,18 +275,18 @@ const styles = StyleSheet.create({
     width: BUTTON_SIZE,
     height: BUTTON_SIZE,
     borderRadius: BUTTON_SIZE / 2,
-    backgroundColor: '#0ea5e9', // primary color
+    backgroundColor: '#f59e0b',
     justifyContent: 'center',
     alignItems: 'center',
-    shadowColor: '#000',
+    shadowColor: '#f59e0b',
     shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.3,
-    shadowRadius: 4,
-    elevation: 8,
+    shadowOpacity: 0.35,
+    shadowRadius: 8,
+    elevation: 10,
   },
   modalOverlay: {
     flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.4)',
+    backgroundColor: 'rgba(0,0,0,0.72)',
     justifyContent: 'center',
     alignItems: 'center',
     padding: 20,
@@ -224,21 +294,18 @@ const styles = StyleSheet.create({
   calculatorContainer: {
     width: '100%',
     maxWidth: 340,
-    backgroundColor: '#fff',
+    backgroundColor: '#131420',
     borderRadius: 24,
     padding: 16,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 10 },
-    shadowOpacity: 0.1,
-    shadowRadius: 10,
-    elevation: 10,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.1)',
   },
   header: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    marginBottom: 16,
-    paddingHorizontal: 8,
+    marginBottom: 14,
+    paddingHorizontal: 4,
   },
   headerTitle: {
     flexDirection: 'row',
@@ -246,79 +313,78 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   headerText: {
-    fontSize: 16,
-    fontWeight: '600',
-    color: '#666',
-    marginLeft: 8,
+    fontSize: 15,
+    fontWeight: '800',
+    color: '#fff',
   },
   closeBtn: {
     padding: 4,
   },
   displayContainer: {
-    backgroundColor: '#f8fafc',
+    backgroundColor: '#0c0c14',
     borderRadius: 16,
     padding: 16,
-    marginBottom: 16,
+    marginBottom: 14,
     alignItems: 'flex-end',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.06)',
   },
   equationText: {
-    fontSize: 16,
-    color: '#94a3b8',
+    fontSize: 14,
+    color: 'rgba(255,255,255,0.45)',
     marginBottom: 4,
-    height: 20,
+    height: 18,
   },
   displayText: {
-    fontSize: 40,
-    fontWeight: 'bold',
-    color: '#1e293b',
+    fontSize: 38,
+    fontWeight: '900',
+    color: '#fff',
   },
   buttonRow: {
     flexDirection: 'row',
-    gap: 12,
-    marginBottom: 12,
+    gap: 10,
+    marginBottom: 10,
   },
   calcBtn: {
     flex: 1,
-    aspectRatio: 1, // square buttons
+    aspectRatio: 1,
     justifyContent: 'center',
     alignItems: 'center',
     borderRadius: 16,
   },
-  btnLight: {
-    backgroundColor: '#f1f5f9',
+  btnDigit: {
+    backgroundColor: 'rgba(255,255,255,0.06)',
   },
-  btnGray: {
-    backgroundColor: '#e2e8f0',
+  btnMuted: {
+    backgroundColor: 'rgba(255,255,255,0.12)',
   },
-  btnRed: {
-    flex: 2,
-    aspectRatio: undefined, // remove aspect ratio to allow flex: 2 width
-    backgroundColor: '#fee2e2',
+  btnDanger: {
+    backgroundColor: 'rgba(244,63,94,0.16)',
   },
-  btnBlue: {
-    backgroundColor: '#e0f2fe',
+  btnOp: {
+    backgroundColor: 'rgba(245,158,11,0.16)',
   },
   btnPrimary: {
-    backgroundColor: '#0ea5e9',
+    backgroundColor: '#f59e0b',
   },
   btnTextDark: {
-    fontSize: 24,
-    fontWeight: '600',
-    color: '#334155',
+    fontSize: 22,
+    fontWeight: '900',
+    color: '#0a0a0f',
   },
   btnTextLight: {
-    fontSize: 24,
-    fontWeight: '600',
+    fontSize: 20,
+    fontWeight: '700',
     color: '#fff',
   },
-  btnTextRed: {
-    fontSize: 20,
-    fontWeight: '600',
-    color: '#ef4444',
+  btnTextDanger: {
+    fontSize: 17,
+    fontWeight: '800',
+    color: '#fb7185',
   },
-  btnTextBlue: {
-    fontSize: 24,
-    fontWeight: '600',
-    color: '#0ea5e9',
+  btnTextOp: {
+    fontSize: 22,
+    fontWeight: '800',
+    color: '#fbbf24',
   },
 });

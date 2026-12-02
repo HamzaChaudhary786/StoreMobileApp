@@ -1,39 +1,31 @@
-import React, { useState, useEffect } from 'react';
+import React from 'react';
 import { TouchableOpacity, View, Text, StyleSheet } from 'react-native';
 import { Bell } from 'lucide-react-native';
-import { useRouter, useNavigation } from 'expo-router';
+import { useRouter } from 'expo-router';
+import { useQuery } from '@tanstack/react-query';
 import { api } from '../lib/api';
+import { MOBILE_QUERY_KEYS } from '../lib/queryClient';
 
 export default function NotificationBell() {
   const router = useRouter();
-  const navigation = useNavigation();
-  const [unreadCount, setUnreadCount] = useState(0);
 
-  const fetchNotifications = async () => {
-    try {
-      const res = await api.get('/admin/notifications');
-      const data = res.data;
-      if (Array.isArray(data)) {
-        const count = data.filter(n => !n.isRead).length;
-        setUnreadCount(count);
-      }
-    } catch (e) {
-      console.error(e);
-    }
-  };
+  const { data } = useQuery<{ unreadCount: number }>({
+    queryKey: MOBILE_QUERY_KEYS.unreadCount,
+    queryFn: async () => {
+      const res = await api.get('/admin/notifications/unread-count');
+      return { unreadCount: Number(res.data?.unreadCount || 0) };
+    },
+    staleTime: 30 * 1000,
+    refetchInterval: 60 * 1000,
+  });
 
-  useEffect(() => {
-    fetchNotifications();
-    const unsubscribe = navigation.addListener('focus', () => {
-      fetchNotifications();
-    });
-    return unsubscribe;
-  }, [navigation]);
+  const unreadCount = data?.unreadCount ?? 0;
 
   return (
-    <TouchableOpacity 
-      style={styles.container} 
+    <TouchableOpacity
+      style={styles.container}
       onPress={() => router.push('/notifications' as any)}
+      accessibilityLabel="Notifications"
     >
       <Bell size={22} color="#fff" />
       {unreadCount > 0 && (
@@ -47,15 +39,14 @@ export default function NotificationBell() {
 
 const styles = StyleSheet.create({
   container: {
-    marginRight: 15,
-    padding: 5,
+    padding: 6,
     position: 'relative',
   },
   badge: {
     position: 'absolute',
     top: 2,
     right: 2,
-    backgroundColor: '#f43f5e', // rose-500
+    backgroundColor: '#f43f5e',
     borderRadius: 10,
     minWidth: 16,
     height: 16,
@@ -63,10 +54,11 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     borderWidth: 1.5,
     borderColor: '#0c0c14',
+    paddingHorizontal: 3,
   },
   badgeText: {
     color: '#fff',
     fontSize: 9,
     fontWeight: '900',
-  }
+  },
 });

@@ -1,28 +1,45 @@
 import axios from 'axios';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 
-const API_URL = 'https://store-manage-backend.vercel.app/api';
+export const API_URL =
+  process.env.EXPO_PUBLIC_API_URL || 'https://store-manage-backend.vercel.app/api';
+
+let unauthorizedHandler: (() => void | Promise<void>) | null = null;
+let handling401 = false;
+
+export function setUnauthorizedHandler(fn: (() => void | Promise<void>) | null) {
+  unauthorizedHandler = fn;
+}
 
 export const api = axios.create({
   baseURL: API_URL,
-  timeout: 30000,
+  timeout: 60000,
+  headers: {
+    'Content-Type': 'application/json',
+  },
 });
 
-let memoryToken: string | null = null;
-
-export const setAuthToken = (token: string | null) => {
-  memoryToken = token;
+api.interceptors.request.use(async (config) => {
+  const token = await AsyncStorage.getItem('token');
   if (token) {
-    api.defaults.headers.common['Authorization'] = `Bearer ${token}`;
-  } else {
-    delete api.defaults.headers.common['Authorization'];
-  }
-};
-
-api.interceptors.request.use((config) => {
-  if (memoryToken && !config.headers.Authorization) {
-    config.headers.Authorization = `Bearer ${memoryToken}`;
+    config.headers.Authorization = `Bearer ${token}`;
   }
   return config;
-}, (error) => {
-  return Promise.reject(error);
 });
+
+api.interceptors.response.use(
+  (response) => response,
+  async (error) => {
+    const status = error?.response?.status;
+    const reqUrl = String(error?.config?.url || '');
+    if (status === 401 && !reqUrl.includes('/auth/login') && unauthorizedHandler && !handling401) {
+      handling401 = true;
+      try {
+        await unauthorizedHandler();
+      } finally {
+        handling401 = false;
+      }
+    }
+    return Promise.reject(error);
+  }
+);

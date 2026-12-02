@@ -1,529 +1,523 @@
-import React, { useState, useEffect } from 'react';
-import { StyleSheet, View, Text, FlatList, TextInput, TouchableOpacity, RefreshControl, ActivityIndicator, Alert, Platform, ScrollView } from 'react-native';
+import React, { useState, useMemo } from 'react';
+import {
+  StyleSheet,
+  View,
+  Text,
+  FlatList,
+  TextInput,
+  TouchableOpacity,
+  RefreshControl,
+  ActivityIndicator,
+  Alert,
+  ScrollView,
+} from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useRouter } from 'expo-router';
+import { LinearGradient } from 'expo-linear-gradient';
+import * as Haptics from 'expo-haptics';
+import {
+  ChevronLeft,
+  ArrowUp,
+  ArrowDown,
+  RefreshCcw,
+  Search,
+  AlertTriangle,
+  TrendingUp,
+  Zap,
+  History,
+  Boxes,
+} from 'lucide-react-native';
 import { api } from '../lib/api';
 import { Colors } from '../constants/theme';
-import { ChevronLeft, Package, ArrowUp, ArrowDown, RefreshCcw, Search, AlertTriangle, TrendingUp, Plus, Zap } from 'lucide-react-native';
-import { useRouter, useFocusEffect } from 'expo-router';
-import { LinearGradient } from 'expo-linear-gradient';
+import { MOBILE_QUERY_KEYS } from '../lib/queryClient';
+import { rankSearchMatches } from '../lib/searchRank';
+
+const QUICK_TAGS = [5, 10, 25, 50, 100];
+const WEIGHT_UNITS = new Set(['kg', 'liter', 'gram', 'litre', 'ml']);
 
 export default function StockScreen() {
   const router = useRouter();
-  const [products, setProducts] = useState<any[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
+  const queryClient = useQueryClient();
+  const [activeTab, setActiveTab] = useState<'levels' | 'logs'>('levels');
   const [search, setSearch] = useState('');
   const [restockById, setRestockById] = useState<Record<string, string>>({});
   const [restockNoteById, setRestockNoteById] = useState<Record<string, string>>({});
+  const [busyId, setBusyId] = useState<string | null>(null);
 
-  const fetchStock = async () => {
-    try {
+  const productsQuery = useQuery<any[]>({
+    queryKey: MOBILE_QUERY_KEYS.products,
+    queryFn: async () => {
       const response = await api.get('/products');
-      setProducts(response.data);
-    } catch (error) {
-      console.error('Failed to fetch stock', error);
-      Alert.alert('Error', 'Failed to load inventory data');
-    } finally {
-      setLoading(false);
-    }
-  };
+      return Array.isArray(response.data) ? response.data : [];
+    },
+    staleTime: 45 * 1000,
+  });
 
-  useEffect(() => {
-    fetchStock();
-  }, []);
+  const logsQuery = useQuery<any[]>({
+    queryKey: MOBILE_QUERY_KEYS.stockLogs,
+    enabled: activeTab === 'logs',
+    queryFn: async () => {
+      const response = await api.get('/products/stock-logs?limit=150');
+      return Array.isArray(response.data) ? response.data : [];
+    },
+    staleTime: 30 * 1000,
+  });
 
-  useFocusEffect(
-    React.useCallback(() => {
-      fetchStock();
-    }, [])
-  );
+  const products = useMemo(() => productsQuery.data ?? [], [productsQuery.data]);
+  const logs = useMemo(() => logsQuery.data ?? [], [logsQuery.data]);
 
-  const onRefresh = () => {
-    setRefreshing(true);
-    fetchStock().then(() => setRefreshing(false));
-  };
+  const handleUpdateStock = async (product: any, change: number) => {
+    if (change < 0 && product.stock <= 0) return;
+    setBusyId(product.id);
 
-  const handleUpdateStock = async (id: string, change: number) => {
+    // Optimistic update
+    queryClient.setQueryData(MOBILE_QUERY_KEYS.products, (old: any[] | undefined) =>
+      (old || []).map((p) =>
+        p.id === product.id ? { ...p, stock: Math.max(0, Number((p.stock + change).toFixed(3))) } : p
+      )
+    );
+
     try {
-      await api.patch(`/products/${id}/stock`, {
+      await api.patch(`/products/${product.id}/stock`, {
         change,
-        reason: 'MANUAL_ADJUSTMENT'
+        reason: change > 0 ? 'MANUAL_ADD' : 'MANUAL_REDUCE',
       });
-      fetchStock();
-    } catch (error) {
+      Haptics.selectionAsync().catch(() => {});
+      queryClient.invalidateQueries({ queryKey: MOBILE_QUERY_KEYS.products });
+      queryClient.invalidateQueries({ queryKey: MOBILE_QUERY_KEYS.stats });
+      queryClient.invalidateQueries({ queryKey: MOBILE_QUERY_KEYS.stockLogs });
+    } catch {
+      queryClient.invalidateQueries({ queryKey: MOBILE_QUERY_KEYS.products });
       Alert.alert('Error', 'Failed to update stock');
+    } finally {
+      setBusyId(null);
     }
   };
-
-  const QUICK_TAGS = [5, 10, 25, 35, 50, 100];
 
   const handleCustomRestock = async (id: string, directQty?: number) => {
     const rawQty = directQty !== undefined ? directQty : parseFloat(restockById[id] || '');
-    if (!rawQty || rawQty <= 0) {
-      Alert.alert('Enter quantity', 'Please enter a valid restock quantity greater than 0');
+    if (!rawQty || Number.isNaN(rawQty) || rawQty <= 0) {
+      Alert.alert('Enter Quantity', 'Please enter a valid restock quantity greater than 0.');
       return;
     }
 
+    setBusyId(id);
     try {
       const note = (restockNoteById[id] || '').trim();
       await api.patch(`/products/${id}/stock`, {
         change: rawQty,
-        reason: note ? `RESTOCK (${rawQty}): ${note}` : `RESTOCK (+${rawQty})`
+        reason: note ? `RESTOCK (+${rawQty}): ${note}` : `RESTOCK (+${rawQty})`,
       });
 
-      Alert.alert('Stock Added!', `Successfully added ${rawQty} items to stock 🎉`);
-      fetchStock();
-      setRestockById(prev => ({ ...prev, [id]: '' }));
-      setRestockNoteById(prev => ({ ...prev, [id]: '' }));
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      setRestockById((prev) => ({ ...prev, [id]: '' }));
+      setRestockNoteById((prev) => ({ ...prev, [id]: '' }));
+      queryClient.invalidateQueries({ queryKey: MOBILE_QUERY_KEYS.products });
+      queryClient.invalidateQueries({ queryKey: MOBILE_QUERY_KEYS.stats });
+      queryClient.invalidateQueries({ queryKey: MOBILE_QUERY_KEYS.stockLogs });
+      Alert.alert('Stock Added', `Added +${rawQty} to inventory.`);
     } catch (error: any) {
-      Alert.alert('Error', error.response?.data?.message || 'Failed to update stock');
+      Alert.alert('Error', error?.response?.data?.message || 'Failed to update stock');
+    } finally {
+      setBusyId(null);
     }
   };
 
-  const lowStockItems = products.filter(p => p.stock > 0 && p.stock <= p.minStockLevel);
-  const outOfStockItems = products.filter(p => p.stock === 0);
-  const healthyItems = products.filter(p => p.stock > p.minStockLevel);
+  const lowStockCount = products.filter((p) => p.stock > 0 && p.stock <= (p.minStockLevel ?? 5)).length;
+  const outOfStockCount = products.filter((p) => p.stock <= 0).length;
+  const healthyCount = products.filter((p) => p.stock > (p.minStockLevel ?? 5)).length;
 
-  const filteredProducts = products
-    .filter(p => {
-      if (!search) return true;
-      const searchLower = search.toLowerCase();
-      const nameLower = p.name.toLowerCase();
-      const skuLower = (p.sku || '').toLowerCase();
-      
-      const words = searchLower.split(/\s+/).filter(w => w.length > 0);
-      return words.every(word => nameLower.includes(word) || skuLower.includes(word));
-    })
-    .sort((a, b) => {
-      if (!search) return 0;
-      const searchLower = search.toLowerCase();
-      const aName = a.name.toLowerCase();
-      const bName = b.name.toLowerCase();
-      const aSku = (a.sku || '').toLowerCase();
-      const bSku = (b.sku || '').toLowerCase();
+  const filteredProducts = useMemo(
+    () => rankSearchMatches(products, search, (p) => [p.name, p.sku]),
+    [products, search]
+  );
 
-      const aExact = aName === searchLower || aSku === searchLower;
-      const bExact = bName === searchLower || bSku === searchLower;
-      if (aExact && !bExact) return -1;
-      if (!aExact && bExact) return 1;
-
-      const aStarts = aName.startsWith(searchLower) || aSku.startsWith(searchLower);
-      const bStarts = bName.startsWith(searchLower) || bSku.startsWith(searchLower);
-      if (aStarts && !bStarts) return -1;
-      if (!aStarts && bStarts) return 1;
-
-      return aName.localeCompare(bName);
-    });
-
-  const StatCard = ({ title, value, icon: Icon, colors }: any) => (
-    <LinearGradient colors={colors} style={styles.statCard} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }}>
-      <Icon size={20} color="#fff" />
-      <Text style={styles.statValue}>{value}</Text>
-      <Text style={styles.statLabel}>{title}</Text>
-    </LinearGradient>
+  const filteredLogs = useMemo(
+    () => rankSearchMatches(logs, search, (l) => [l.product?.name, l.product?.sku, l.reason]),
+    [logs, search]
   );
 
   return (
-    <View style={styles.container}>
+    <SafeAreaView style={styles.container} edges={['top']}>
       <View style={styles.header}>
         <TouchableOpacity onPress={() => router.back()} style={styles.backButton}>
-          <ChevronLeft size={28} color="#fff" />
+          <ChevronLeft size={26} color="#fff" />
         </TouchableOpacity>
-        <Text style={styles.title}>Inventory Health</Text>
+        <Text style={styles.title}>Inventory & Stock Logs</Text>
       </View>
 
-      <ScrollView 
-        style={styles.content}
-        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="#fff" />}
-        showsVerticalScrollIndicator={false}
-      >
-        <View style={styles.statsGrid}>
-          <StatCard title="Out of Stock" value={outOfStockItems.length} icon={AlertTriangle} colors={['#f43f5e', '#9f1239']} />
-          <StatCard title="Low Stock" value={lowStockItems.length} icon={RefreshCcw} colors={['#f59e0b', '#b45309']} />
-          <StatCard title="Healthy" value={healthyItems.length} icon={TrendingUp} colors={['#10b981', '#065f46']} />
-        </View>
+      {/* Tabs */}
+      <View style={styles.tabRow}>
+        <TouchableOpacity
+          style={[styles.tabBtn, activeTab === 'levels' && styles.tabBtnActive]}
+          onPress={() => setActiveTab('levels')}
+        >
+          <Boxes size={15} color={activeTab === 'levels' ? '#0a0a0f' : 'rgba(255,255,255,0.6)'} />
+          <Text style={[styles.tabText, activeTab === 'levels' && styles.tabTextActive]}>
+            Stock Refill ({products.length})
+          </Text>
+        </TouchableOpacity>
 
-        <View style={styles.searchSection}>
-          <View style={styles.searchContainer}>
-            <Search size={18} color="rgba(255,255,255,0.3)" style={styles.searchIcon} />
-            <TextInput
-              style={styles.searchInput}
-              placeholder="Search inventory..."
-              placeholderTextColor="rgba(255,255,255,0.3)"
-              value={search}
-              onChangeText={setSearch}
+        <TouchableOpacity
+          style={[styles.tabBtn, activeTab === 'logs' && styles.tabBtnActive]}
+          onPress={() => setActiveTab('logs')}
+        >
+          <History size={15} color={activeTab === 'logs' ? '#0a0a0f' : 'rgba(255,255,255,0.6)'} />
+          <Text style={[styles.tabText, activeTab === 'logs' && styles.tabTextActive]}>
+            Movement Logs
+          </Text>
+        </TouchableOpacity>
+      </View>
+
+      {/* Search Bar */}
+      <View style={styles.searchSection}>
+        <View style={styles.searchContainer}>
+          <Search size={18} color="rgba(255,255,255,0.35)" style={{ marginRight: 8 }} />
+          <TextInput
+            style={styles.searchInput}
+            placeholder={activeTab === 'levels' ? 'Search products or SKU...' : 'Filter movement logs...'}
+            placeholderTextColor="rgba(255,255,255,0.35)"
+            value={search}
+            onChangeText={setSearch}
+          />
+        </View>
+      </View>
+
+      {activeTab === 'levels' ? (
+        <FlatList
+          data={filteredProducts}
+          keyExtractor={(item) => item.id}
+          initialNumToRender={10}
+          maxToRenderPerBatch={12}
+          windowSize={6}
+          keyboardShouldPersistTaps="handled"
+          refreshControl={
+            <RefreshControl
+              refreshing={productsQuery.isRefetching}
+              onRefresh={() => productsQuery.refetch()}
+              tintColor="#fbbf24"
             />
-          </View>
-        </View>
+          }
+          ListHeaderComponent={
+            <View style={styles.statsGrid}>
+              <LinearGradient colors={['#f43f5e', '#9f1239']} style={styles.statCard}>
+                <AlertTriangle size={18} color="#fff" />
+                <Text style={styles.statValue}>{outOfStockCount}</Text>
+                <Text style={styles.statLabel}>Out of Stock</Text>
+              </LinearGradient>
+              <LinearGradient colors={['#f59e0b', '#b45309']} style={styles.statCard}>
+                <RefreshCcw size={18} color="#fff" />
+                <Text style={styles.statValue}>{lowStockCount}</Text>
+                <Text style={styles.statLabel}>Low Stock</Text>
+              </LinearGradient>
+              <LinearGradient colors={['#10b981', '#065f46']} style={styles.statCard}>
+                <TrendingUp size={18} color="#fff" />
+                <Text style={styles.statValue}>{healthyCount}</Text>
+                <Text style={styles.statLabel}>Healthy</Text>
+              </LinearGradient>
+            </View>
+          }
+          renderItem={({ item: p }) => {
+            const isOut = (p.stock || 0) <= 0;
+            const isLow = !isOut && p.stock <= (p.minStockLevel ?? 5);
+            const statusColor = isOut ? Colors.dark.rose : isLow ? Colors.dark.amber : '#10b981';
+            const isWeight = WEIGHT_UNITS.has(p.unit);
+            const typedQty = parseFloat(restockById[p.id] || '0');
+            const predictedStock = p.stock + (Number.isNaN(typedQty) ? 0 : typedQty);
 
-        {loading ? (
-          <ActivityIndicator color={Colors.dark.amber} style={{ marginTop: 40 }} />
-        ) : (
-          <View style={styles.listSection}>
-            {filteredProducts.map((p) => {
-              const isLow = p.stock > 0 && p.stock <= p.minStockLevel;
-              const isOut = p.stock === 0;
-              const statusColor = isOut ? Colors.dark.rose : isLow ? Colors.dark.amber : '#10b981';
-              
-              const typedQty = parseFloat(restockById[p.id] || '0');
-              const predictedStock = p.stock + (isNaN(typedQty) ? 0 : typedQty);
-
-              return (
-                <View key={p.id} style={styles.stockItem}>
-                  <View style={styles.itemMain}>
-                    <View style={styles.itemInfo}>
-                      <Text style={styles.itemName}>{p.name}</Text>
-                      <View style={styles.badgeRow}>
-                        <View style={[styles.badge, { backgroundColor: `${statusColor}20`, borderColor: `${statusColor}40` }]}>
-                          <Text style={[styles.badgeText, { color: statusColor }]}>
-                            {isOut ? 'OUT OF STOCK' : isLow ? 'LOW STOCK' : 'HEALTHY'}
-                          </Text>
-                        </View>
-                        <Text style={styles.minStockText}>Min: {p.minStockLevel} {p.unit}</Text>
+            return (
+              <View style={styles.stockItem}>
+                <View style={styles.itemMain}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.itemName}>{p.name}</Text>
+                    <View style={styles.badgeRow}>
+                      <View
+                        style={[
+                          styles.badge,
+                          { backgroundColor: `${statusColor}20`, borderColor: `${statusColor}40` },
+                        ]}
+                      >
+                        <Text style={[styles.badgeText, { color: statusColor }]}>
+                          {isOut ? 'OUT' : isLow ? 'LOW' : 'OK'}
+                        </Text>
                       </View>
-                    </View>
-                    <View style={styles.stockDisplay}>
-                      <Text style={[styles.stockQty, { color: statusColor }]}>
-                        {p.stock.toFixed(0)}
-                      </Text>
-                      <Text style={styles.unitText}>{p.unit}</Text>
-                    </View>
-                  </View>
-
-                  <View style={styles.actionRow}>
-                    <TouchableOpacity onPress={() => handleUpdateStock(p.id, -1)} style={styles.adjustBtn}>
-                      <ArrowDown size={16} color="rgba(255,255,255,0.5)" />
-                    </TouchableOpacity>
-                    <TouchableOpacity onPress={() => handleUpdateStock(p.id, 1)} style={styles.adjustBtn}>
-                      <ArrowUp size={16} color="rgba(255,255,255,0.5)" />
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      onPress={() => handleCustomRestock(p.id, 10)}
-                      style={styles.replenishBtn}
-                    >
-                      <Zap size={14} color={Colors.dark.amber} />
-                      <Text style={styles.replenishText}>+10 PCS</Text>
-                    </TouchableOpacity>
-                  </View>
-
-                  {/* QUICK REFILL NUMBER TAGS */}
-                  <View style={styles.tagSection}>
-                    <Text style={styles.tagLabel}>QUICK REFILL TAGS</Text>
-                    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.tagRow}>
-                      {QUICK_TAGS.map((tagVal) => {
-                        const isSelected = restockById[p.id] === tagVal.toString();
-                        return (
-                          <TouchableOpacity
-                            key={tagVal}
-                            onPress={() => setRestockById(prev => ({ ...prev, [p.id]: tagVal.toString() }))}
-                            style={[styles.tagChip, isSelected && styles.tagChipActive]}
-                          >
-                            <Text style={[styles.tagChipText, isSelected && styles.tagChipTextActive]}>
-                              +{tagVal}
-                            </Text>
-                          </TouchableOpacity>
-                        );
-                      })}
-                    </ScrollView>
-                  </View>
-
-                  {/* NOTEPAD SECTION */}
-                  <View style={styles.noteBox}>
-                    <Text style={styles.noteLabel}>NOTEPAD / REASON</Text>
-                    <TextInput
-                      style={styles.noteInput}
-                      placeholder="e.g. Supplier delivery, restock note"
-                      placeholderTextColor="rgba(255,255,255,0.3)"
-                      value={restockNoteById[p.id] || ''}
-                      onChangeText={(value) => setRestockNoteById(prev => ({ ...prev, [p.id]: value }))}
-                    />
-                  </View>
-
-                  {/* CUSTOM REFILL INPUT & ACTION */}
-                  <View style={styles.customRestockRow}>
-                    <TextInput
-                      style={styles.customRestockInput}
-                      placeholder="Enter qty (e.g. 35)"
-                      placeholderTextColor="rgba(255,255,255,0.3)"
-                      value={restockById[p.id] || ''}
-                      onChangeText={(value) => setRestockById(prev => ({ ...prev, [p.id]: value }))}
-                      keyboardType="number-pad"
-                    />
-                    <TouchableOpacity onPress={() => handleCustomRestock(p.id)} style={styles.customRestockBtn}>
-                      <Text style={styles.customRestockText}>Refill Stock</Text>
-                    </TouchableOpacity>
-                  </View>
-
-                  {/* LIVE PREDICTION BANNER */}
-                  {typedQty > 0 && (
-                    <View style={styles.predictionBanner}>
-                      <Text style={styles.predictionText}>
-                        Preview: Current {p.stock} ➔ <Text style={{ color: '#10b981', fontWeight: '900' }}>{predictedStock} {p.unit}</Text> (+{typedQty})
+                      <Text style={styles.minStockText}>
+                        Min: {p.minStockLevel ?? 5} {p.unit}
                       </Text>
                     </View>
-                  )}
+                  </View>
+                  <View style={styles.stockDisplay}>
+                    <Text style={[styles.stockQty, { color: statusColor }]}>
+                      {isWeight ? Number(p.stock).toFixed(2) : Math.round(p.stock)}
+                    </Text>
+                    <Text style={styles.unitText}>{p.unit}</Text>
+                  </View>
                 </View>
-              );
-            })}
-          </View>
-        )}
-      </ScrollView>
-    </View>
+
+                <View style={styles.actionRow}>
+                  <TouchableOpacity
+                    disabled={isOut || busyId === p.id}
+                    onPress={() => handleUpdateStock(p, -1)}
+                    style={[styles.adjustBtn, isOut && { opacity: 0.3 }]}
+                  >
+                    <ArrowDown size={16} color="rgba(255,255,255,0.75)" />
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    disabled={busyId === p.id}
+                    onPress={() => handleUpdateStock(p, 1)}
+                    style={styles.adjustBtn}
+                  >
+                    <ArrowUp size={16} color="rgba(255,255,255,0.75)" />
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    disabled={busyId === p.id}
+                    onPress={() => handleCustomRestock(p.id, 10)}
+                    style={styles.replenishBtn}
+                  >
+                    <Zap size={14} color={Colors.dark.amber} />
+                    <Text style={styles.replenishText}>+10 {p.unit}</Text>
+                  </TouchableOpacity>
+                </View>
+
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={styles.tagRow}
+                >
+                  {QUICK_TAGS.map((tagVal) => {
+                    const selected = restockById[p.id] === String(tagVal);
+                    return (
+                      <TouchableOpacity
+                        key={tagVal}
+                        onPress={() => setRestockById((prev) => ({ ...prev, [p.id]: String(tagVal) }))}
+                        style={[styles.tagChip, selected && styles.tagChipActive]}
+                      >
+                        <Text style={[styles.tagChipText, selected && styles.tagChipTextActive]}>
+                          +{tagVal}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </ScrollView>
+
+                <View style={styles.customRestockRow}>
+                  <TextInput
+                    style={styles.customRestockInput}
+                    placeholder={`Qty (${p.unit})`}
+                    placeholderTextColor="rgba(255,255,255,0.35)"
+                    value={restockById[p.id] || ''}
+                    onChangeText={(v) => setRestockById((prev) => ({ ...prev, [p.id]: v }))}
+                    keyboardType="decimal-pad"
+                  />
+                  <TextInput
+                    style={styles.noteInput}
+                    placeholder="Reason / note"
+                    placeholderTextColor="rgba(255,255,255,0.35)"
+                    value={restockNoteById[p.id] || ''}
+                    onChangeText={(v) => setRestockNoteById((prev) => ({ ...prev, [p.id]: v }))}
+                  />
+                  <TouchableOpacity
+                    disabled={busyId === p.id}
+                    onPress={() => handleCustomRestock(p.id)}
+                    style={styles.customRestockBtn}
+                  >
+                    <Text style={styles.customRestockText}>Refill</Text>
+                  </TouchableOpacity>
+                </View>
+
+                {typedQty > 0 && (
+                  <Text style={styles.predictionText}>
+                    New stock: {predictedStock.toFixed(isWeight ? 2 : 0)} {p.unit}
+                  </Text>
+                )}
+              </View>
+            );
+          }}
+          contentContainerStyle={{ paddingBottom: 40 }}
+        />
+      ) : (
+        <FlatList
+          data={filteredLogs}
+          keyExtractor={(item) => item.id}
+          refreshControl={
+            <RefreshControl
+              refreshing={logsQuery.isRefetching}
+              onRefresh={() => logsQuery.refetch()}
+              tintColor="#fbbf24"
+            />
+          }
+          renderItem={({ item: log }) => {
+            const positive = log.change >= 0;
+            return (
+              <View style={styles.logCard}>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.logProductName}>{log.product?.name || 'Product'}</Text>
+                  <Text style={styles.logReason}>{log.reason}</Text>
+                  <Text style={styles.logDate}>
+                    {new Date(log.createdAt).toLocaleDateString()} ·{' '}
+                    {new Date(log.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                  </Text>
+                </View>
+                <View style={{ alignItems: 'flex-end' }}>
+                  <Text style={[styles.logChange, { color: positive ? '#10b981' : '#fb7185' }]}>
+                    {positive ? `+${log.change}` : log.change} {log.product?.unit || ''}
+                  </Text>
+                  <Text style={styles.logTrail}>
+                    {log.previous} → {log.current}
+                  </Text>
+                </View>
+              </View>
+            );
+          }}
+          ListEmptyComponent={
+            logsQuery.isLoading ? (
+              <ActivityIndicator size="large" color={Colors.dark.amber} style={{ marginTop: 40 }} />
+            ) : (
+              <Text style={styles.emptyLogs}>No stock movement logs yet.</Text>
+            )
+          }
+          contentContainerStyle={{ paddingHorizontal: 18, paddingBottom: 40 }}
+        />
+      )}
+    </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: '#0c0c14',
-  },
+  container: { flex: 1, backgroundColor: '#0c0c14' },
   header: {
     flexDirection: 'row',
     alignItems: 'center',
-    padding: 20,
-    paddingTop: Platform.OS === 'ios' ? 60 : 40,
-    backgroundColor: '#151718',
+    paddingHorizontal: 18,
+    paddingVertical: 14,
+    backgroundColor: '#151722',
   },
-  backButton: {
-    marginRight: 15,
-  },
-  title: {
-    fontSize: 20,
-    fontWeight: '800',
-    color: '#fff',
-  },
-  content: {
+  backButton: { marginRight: 12 },
+  title: { fontSize: 19, fontWeight: '900', color: '#fff' },
+  tabRow: { flexDirection: 'row', paddingHorizontal: 18, paddingTop: 12, gap: 10 },
+  tabBtn: {
     flex: 1,
-  },
-  statsGrid: {
     flexDirection: 'row',
-    padding: 20,
-    gap: 12,
-  },
-  statCard: {
-    flex: 1,
-    padding: 15,
-    borderRadius: 20,
     alignItems: 'center',
-    gap: 8,
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 10,
+    borderRadius: 12,
+    backgroundColor: 'rgba(255,255,255,0.05)',
   },
-  statValue: {
-    fontSize: 20,
-    fontWeight: '900',
-    color: '#fff',
-  },
-  statLabel: {
-    fontSize: 9,
-    fontWeight: '800',
-    color: 'rgba(255,255,255,0.4)',
-    textTransform: 'uppercase',
-  },
-  searchSection: {
-    paddingHorizontal: 20,
-    marginBottom: 20,
-  },
+  tabBtnActive: { backgroundColor: '#f59e0b' },
+  tabText: { color: 'rgba(255,255,255,0.65)', fontSize: 12, fontWeight: '800' },
+  tabTextActive: { color: '#0a0a0f', fontWeight: '900' },
+  searchSection: { paddingHorizontal: 18, paddingVertical: 12 },
   searchContainer: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: 'rgba(255,255,255,0.05)',
-    borderRadius: 16,
-    paddingHorizontal: 15,
+    backgroundColor: 'rgba(255,255,255,0.06)',
+    borderRadius: 13,
+    paddingHorizontal: 12,
     borderWidth: 1,
     borderColor: 'rgba(255,255,255,0.1)',
-  },
-  searchIcon: {
-    marginRight: 8,
-  },
-  searchInput: {
-    flex: 1,
     height: 46,
-    color: '#fff',
-    fontSize: 14,
   },
-  listSection: {
-    paddingHorizontal: 20,
-    paddingBottom: 40,
-  },
+  searchInput: { flex: 1, color: '#fff', fontSize: 14 },
+  statsGrid: { flexDirection: 'row', paddingHorizontal: 18, paddingBottom: 14, gap: 8 },
+  statCard: { flex: 1, borderRadius: 16, padding: 12, alignItems: 'center', gap: 4 },
+  statValue: { color: '#fff', fontSize: 20, fontWeight: '900' },
+  statLabel: { color: 'rgba(255,255,255,0.85)', fontSize: 10, fontWeight: '700' },
   stockItem: {
-    backgroundColor: 'rgba(255,255,255,0.03)',
-    borderRadius: 24,
-    padding: 16,
+    marginHorizontal: 18,
     marginBottom: 12,
+    backgroundColor: 'rgba(255,255,255,0.03)',
+    borderRadius: 18,
+    padding: 14,
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.06)',
-  },
-  itemMain: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 15,
-  },
-  itemInfo: {
-    flex: 1,
-  },
-  itemName: {
-    fontSize: 16,
-    fontWeight: '800',
-    color: '#fff',
-    marginBottom: 8,
-  },
-  badgeRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  badge: {
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 8,
-    borderWidth: 1,
-  },
-  badgeText: {
-    fontSize: 9,
-    fontWeight: '900',
-  },
-  stockDisplay: {
-    alignItems: 'flex-end',
-  },
-  stockQty: {
-    fontSize: 24,
-    fontWeight: '900',
-  },
-  unitText: {
-    fontSize: 10,
-    color: 'rgba(255,255,255,0.3)',
-    fontWeight: '700',
-    textTransform: 'uppercase',
-  },
-  actionRow: {
-    flexDirection: 'row',
-    gap: 8,
-    borderTopWidth: 1,
-    borderTopColor: 'rgba(255,255,255,0.04)',
-    paddingTop: 15,
-  },
-  noteBox: {
-    marginTop: 12,
-    gap: 6,
-  },
-  noteLabel: {
-    color: 'rgba(255,255,255,0.55)',
-    fontSize: 10,
-    fontWeight: '800',
-    textTransform: 'uppercase',
-  },
-  noteInput: {
-    backgroundColor: 'rgba(255,255,255,0.04)',
-    borderRadius: 12,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    color: '#fff',
-    borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.1)',
-  },
-  customRestockRow: {
-    flexDirection: 'row',
+    borderColor: 'rgba(255,255,255,0.07)',
     gap: 10,
-    marginTop: 12,
-    alignItems: 'center',
   },
-  customRestockInput: {
-    flex: 1,
-    height: 42,
-    backgroundColor: 'rgba(255,255,255,0.04)',
-    borderRadius: 12,
-    paddingHorizontal: 12,
-    color: '#fff',
-    borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.1)',
-  },
-  customRestockBtn: {
-    backgroundColor: Colors.dark.amber,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-    borderRadius: 12,
-  },
-  customRestockText: {
-    color: '#111827',
-    fontWeight: '800',
-    fontSize: 12,
-  },
+  itemMain: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  itemName: { color: '#fff', fontSize: 15, fontWeight: '800' },
+  badgeRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 4 },
+  badge: { paddingHorizontal: 7, paddingVertical: 2, borderRadius: 6, borderWidth: 1 },
+  badgeText: { fontSize: 9, fontWeight: '900' },
+  minStockText: { color: 'rgba(255,255,255,0.45)', fontSize: 11 },
+  stockDisplay: { alignItems: 'flex-end' },
+  stockQty: { fontSize: 20, fontWeight: '900' },
+  unitText: { color: 'rgba(255,255,255,0.45)', fontSize: 11 },
+  actionRow: { flexDirection: 'row', gap: 8, alignItems: 'center' },
   adjustBtn: {
-    width: 40,
-    height: 40,
-    borderRadius: 12,
-    backgroundColor: 'rgba(255,255,255,0.05)',
+    width: 38,
+    height: 36,
+    borderRadius: 10,
+    backgroundColor: 'rgba(255,255,255,0.06)',
     alignItems: 'center',
     justifyContent: 'center',
   },
   replenishBtn: {
     flex: 1,
-    height: 40,
-    backgroundColor: 'rgba(245,158,11,0.1)',
-    borderRadius: 12,
+    height: 36,
+    borderRadius: 10,
+    backgroundColor: 'rgba(245,158,11,0.12)',
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 6,
-    borderWidth: 1,
-    borderColor: 'rgba(245,158,11,0.2)',
+    gap: 5,
   },
-  replenishText: {
-    color: Colors.dark.amber,
-    fontSize: 12,
-    fontWeight: '900',
-  },
-  minStockText: {
-    fontSize: 11,
-    color: 'rgba(255,255,255,0.2)',
-    fontWeight: '500',
-  },
-  tagSection: {
-    marginTop: 12,
-    gap: 6,
-  },
-  tagLabel: {
-    color: 'rgba(255,255,255,0.4)',
-    fontSize: 10,
-    fontWeight: '800',
-    letterSpacing: 0.5,
-  },
-  tagRow: {
-    flexDirection: 'row',
-    gap: 8,
-    paddingVertical: 4,
-  },
+  replenishText: { color: '#fbbf24', fontSize: 12, fontWeight: '800' },
+  tagRow: { gap: 6 },
   tagChip: {
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: 9,
+    backgroundColor: 'rgba(255,255,255,0.05)',
+  },
+  tagChipActive: { backgroundColor: '#f59e0b' },
+  tagChipText: { color: 'rgba(255,255,255,0.65)', fontSize: 11, fontWeight: '800' },
+  tagChipTextActive: { color: '#0a0a0f' },
+  customRestockRow: { flexDirection: 'row', gap: 6, alignItems: 'center' },
+  customRestockInput: {
+    width: 78,
+    height: 40,
     backgroundColor: 'rgba(255,255,255,0.06)',
-    paddingHorizontal: 12,
-    paddingVertical: 7,
     borderRadius: 10,
-    borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.1)',
+    paddingHorizontal: 10,
+    color: '#fff',
+    fontSize: 13,
+    fontWeight: '700',
   },
-  tagChipActive: {
-    backgroundColor: 'rgba(245,158,11,0.25)',
-    borderColor: Colors.dark.amber,
-  },
-  tagChipText: {
-    color: 'rgba(255,255,255,0.7)',
-    fontSize: 12,
-    fontWeight: '800',
-  },
-  tagChipTextActive: {
-    color: Colors.dark.amber,
-  },
-  predictionBanner: {
-    marginTop: 10,
-    backgroundColor: 'rgba(16,185,129,0.1)',
+  noteInput: {
+    flex: 1,
+    height: 40,
+    backgroundColor: 'rgba(255,255,255,0.06)',
     borderRadius: 10,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderWidth: 1,
-    borderColor: 'rgba(16,185,129,0.25)',
-  },
-  predictionText: {
-    color: '#e5e7eb',
+    paddingHorizontal: 10,
+    color: '#fff',
     fontSize: 12,
-    fontWeight: '600',
   },
+  customRestockBtn: {
+    height: 40,
+    paddingHorizontal: 14,
+    borderRadius: 10,
+    backgroundColor: '#10b981',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  customRestockText: { color: '#0a0a0f', fontSize: 12, fontWeight: '900' },
+  predictionText: { color: '#34d399', fontSize: 11, fontWeight: '700' },
+  logCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: 'rgba(255,255,255,0.03)',
+    borderRadius: 16,
+    padding: 14,
+    marginBottom: 8,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.07)',
+  },
+  logProductName: { color: '#fff', fontSize: 14, fontWeight: '800' },
+  logReason: { color: 'rgba(255,255,255,0.65)', fontSize: 12, marginTop: 2 },
+  logDate: { color: 'rgba(255,255,255,0.4)', fontSize: 10, marginTop: 3 },
+  logChange: { fontSize: 15, fontWeight: '900' },
+  logTrail: { color: 'rgba(255,255,255,0.45)', fontSize: 11, marginTop: 2 },
+  emptyLogs: { color: 'rgba(255,255,255,0.45)', textAlign: 'center', marginTop: 50 },
 });

@@ -1,14 +1,18 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import {
   StyleSheet, View, Text, TextInput, TouchableOpacity,
-  ScrollView, ActivityIndicator, Alert, Platform, Modal
+  ScrollView, ActivityIndicator, Alert, Platform, Modal, KeyboardAvoidingView
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { useQueryClient } from '@tanstack/react-query';
 import { api } from '../lib/api';
 import { Colors } from '../constants/theme';
-import { ChevronLeft, Package, Tag, Layers, Scan, X, TrendingUp, BarChart2, Trash2 } from 'lucide-react-native';
+import { MOBILE_QUERY_KEYS } from '../lib/queryClient';
+import { ChevronLeft, Package, Tag, Scan, X, BarChart2, Trash2, Zap } from 'lucide-react-native';
 import { useRouter, useLocalSearchParams } from 'expo-router';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { LinearGradient } from 'expo-linear-gradient';
+import * as Haptics from 'expo-haptics';
 
 const UNITS = [
   { value: 'pcs', label: 'Pieces (pcs)' },
@@ -25,11 +29,14 @@ const WEIGHT_UNITS = ['kg', 'liter', 'gram'];
 
 export default function ProductDetailsScreen() {
   const router = useRouter();
+  const queryClient = useQueryClient();
   const { id } = useLocalSearchParams();
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [categories, setCategories] = useState<any[]>([]);
   const [scannerVisible, setScannerVisible] = useState(false);
+  const [torchOn, setTorchOn] = useState(false);
+  const [scannedLock, setScannedLock] = useState(false);
   const [permission, requestPermission] = useCameraPermissions();
   const [priceMode, setPriceMode] = useState<'single' | 'box'>('single');
 
@@ -81,11 +88,11 @@ export default function ProductDetailsScreen() {
       if (ppu > 1 && !WEIGHT_UNITS.includes(product.unit)) {
         setPriceMode('box');
         const boxes = Math.floor(product.stock / ppu);
-        const pieces = product.stock % ppu;
+        const pieces = Number((product.stock % ppu).toFixed(2));
         setStockEntry({ boxes: boxes.toString(), pieces: pieces.toString() });
       } else {
         setPriceMode('single');
-        setStockEntry({ boxes: '', pieces: product.stock.toString() });
+        setStockEntry({ boxes: '', pieces: Number(product.stock).toString() });
       }
 
       setCategories(catRes.data);
@@ -124,7 +131,7 @@ export default function ProductDetailsScreen() {
       setForm(prev => ({ ...prev, piecesPerUnit: newPpu.toString() }));
       setStockEntry({
         boxes: Math.floor(currentTotal / newPpu).toString(),
-        pieces: (currentTotal % newPpu).toString()
+        pieces: Number((currentTotal % newPpu).toFixed(2)).toString()
       });
     }
   };
@@ -161,13 +168,15 @@ export default function ProductDetailsScreen() {
         description: form.description,
         buyPrice: buy,
         salePrice: sale,
-        stock: finalStock,
+        stock: Number(finalStock.toFixed(3)),
         minStockLevel: parseFloat(form.minStockLevel) || 5,
         unit: form.unit,
         piecesPerUnit: finalPpu,
         categoryId: form.categoryId,
       });
-      Alert.alert('Success', 'Product updated successfully! 🎉');
+      queryClient.invalidateQueries({ queryKey: MOBILE_QUERY_KEYS.products });
+      queryClient.invalidateQueries({ queryKey: MOBILE_QUERY_KEYS.stats });
+      Alert.alert('Success', 'Product updated successfully!');
       router.back();
     } catch (error: any) {
       Alert.alert('Error', error.response?.data?.message || 'Failed to update product');
@@ -190,6 +199,8 @@ export default function ProductDetailsScreen() {
             try {
               setSaving(true);
               await api.delete(`/products/${productId}`);
+              queryClient.invalidateQueries({ queryKey: MOBILE_QUERY_KEYS.products });
+              queryClient.invalidateQueries({ queryKey: MOBILE_QUERY_KEYS.stats });
               Alert.alert('Success', 'Product removed successfully');
               router.back();
             } catch (error: any) {
@@ -208,6 +219,7 @@ export default function ProductDetailsScreen() {
       const { granted } = await requestPermission();
       if (!granted) { Alert.alert('Permission Required', 'Camera permission is needed'); return; }
     }
+    setScannedLock(false);
     setScannerVisible(true);
   };
 
@@ -220,7 +232,8 @@ export default function ProductDetailsScreen() {
   }
 
   return (
-    <View style={styles.container}>
+    <SafeAreaView style={styles.container} edges={['top']}>
+      <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <View style={styles.header}>
         <TouchableOpacity onPress={() => router.back()} style={styles.backBtn}>
           <ChevronLeft size={28} color="#fff" />
@@ -505,25 +518,47 @@ export default function ProductDetailsScreen() {
       </ScrollView>
 
       {/* SKU Scanner Modal */}
-      <Modal visible={scannerVisible} animationType="slide" onRequestClose={() => setScannerVisible(false)}>
+      <Modal
+        visible={scannerVisible}
+        animationType="slide"
+        onRequestClose={() => {
+          setScannerVisible(false);
+          setTorchOn(false);
+        }}
+      >
         <View style={{ flex: 1, backgroundColor: '#000' }}>
           <CameraView
             onBarcodeScanned={({ data }) => {
+              if (scannedLock) return;
+              setScannedLock(true);
+              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
               setForm(p => ({ ...p, sku: data }));
               setScannerVisible(false);
+              setTorchOn(false);
             }}
+            enableTorch={torchOn}
             barcodeScannerSettings={{ barcodeTypes: ['qr', 'ean13', 'code128', 'upc_a', 'upc_e'] }}
             style={StyleSheet.absoluteFillObject}
           />
           <TouchableOpacity
+            style={[styles.closeScannerBtn, { right: undefined, left: 20 }, torchOn && { backgroundColor: '#f59e0b' }]}
+            onPress={() => setTorchOn(v => !v)}
+          >
+            <Zap size={22} color={torchOn ? '#0a0a0f' : '#fff'} />
+          </TouchableOpacity>
+          <TouchableOpacity
             style={styles.closeScannerBtn}
-            onPress={() => setScannerVisible(false)}
+            onPress={() => {
+              setScannerVisible(false);
+              setTorchOn(false);
+            }}
           >
             <X size={28} color="#fff" />
           </TouchableOpacity>
         </View>
       </Modal>
-    </View>
+      </KeyboardAvoidingView>
+    </SafeAreaView>
   );
 }
 
@@ -531,7 +566,7 @@ const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#0c0c14' },
   header: {
     flexDirection: 'row', alignItems: 'center',
-    padding: 20, paddingTop: Platform.OS === 'ios' ? 60 : 40,
+    padding: 18,
     backgroundColor: '#151718',
     borderBottomLeftRadius: 24, borderBottomRightRadius: 24,
   },

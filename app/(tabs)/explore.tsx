@@ -1,124 +1,166 @@
-import React, { useState, useEffect } from 'react';
-import { StyleSheet, View, Text, ScrollView, RefreshControl, TouchableOpacity, Dimensions } from 'react-native';
+import React from 'react';
+import { StyleSheet, View, Text, ScrollView, RefreshControl, TouchableOpacity } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { useQuery } from '@tanstack/react-query';
+import { useRouter } from 'expo-router';
+import { TrendingUp, ShoppingBag, Users, DollarSign, FileText, AlertCircle } from 'lucide-react-native';
 import { api } from '../../lib/api';
 import { Colors } from '../../constants/theme';
-import { TrendingUp, ShoppingBag, Users, DollarSign, ArrowUpRight, ArrowDownRight, Calendar, FileText } from 'lucide-react-native';
-import { useRouter } from 'expo-router';
+import { MOBILE_QUERY_KEYS } from '../../lib/queryClient';
+import { formatPkr } from '../../lib/formatters';
 
-const { width } = Dimensions.get('window');
-
-export default function ReportsScreen() {
+export default function AnalyticsScreen() {
   const router = useRouter();
-  const [stats, setStats] = useState<any>(null);
-  const [refreshing, setRefreshing] = useState(false);
 
-  const fetchStats = async () => {
-    try {
+  const statsQuery = useQuery<any>({
+    queryKey: MOBILE_QUERY_KEYS.stats,
+    queryFn: async () => {
       const response = await api.get('/admin/stats');
-      setStats(response.data);
-    } catch (error) {
-      console.error('Failed to fetch stats', error);
-    }
-  };
+      return response.data;
+    },
+    staleTime: 60 * 1000,
+  });
 
-  useEffect(() => {
-    fetchStats();
-  }, []);
+  const stats = statsQuery.data || {};
+  const trend: Array<{ date: string; label: string; cash: number; udhar: number; total: number }> =
+    stats.dailyTrend || [];
+  const maxTotal = Math.max(1, ...trend.map((d) => d.total || 0));
 
-  const onRefresh = React.useCallback(() => {
-    setRefreshing(true);
-    fetchStats().then(() => setRefreshing(false));
-  }, []);
-
-  const StatCard = ({ title, value, icon: Icon, color, trend }: any) => (
-    <View style={styles.statCard}>
-      <View style={[styles.iconBox, { backgroundColor: `${color}15` }]}>
-        <Icon size={22} color={color} />
-      </View>
-      <View>
-        <Text style={styles.statLabel}>{title}</Text>
-        <Text style={styles.statValue}>{value}</Text>
-        {trend && (
-          <View style={styles.trendRow}>
-            {trend > 0 ? <ArrowUpRight size={14} color="#10b981" /> : <ArrowDownRight size={14} color={Colors.dark.rose} />}
-            <Text style={[styles.trendText, { color: trend > 0 ? '#10b981' : Colors.dark.rose }]}>
-              {Math.abs(trend)}% vs last month
-            </Text>
-          </View>
-        )}
-      </View>
-    </View>
-  );
+  const todayTotal = Number(stats.todayRevenue || 0);
+  const todayCash = Number(stats.todayCashRevenue || 0);
+  const todayUdhar = Number(stats.todayUdharRevenue || 0);
+  const cashPct = todayTotal > 0 ? Math.round((todayCash / todayTotal) * 100) : 0;
+  const udharPct = todayTotal > 0 ? 100 - cashPct : 0;
 
   return (
-    <ScrollView 
-      style={styles.container}
-      refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="#fff" />}
-    >
-      <View style={styles.header}>
-        <Text style={styles.title}>Analytics</Text>
-        <TouchableOpacity 
-          style={styles.detailedReportsBtn}
-          onPress={() => router.push('/reports')}
-        >
-          <FileText size={18} color={Colors.dark.amber} />
-          <Text style={styles.detailedReportsText}>Detailed Reports</Text>
-        </TouchableOpacity>
-      </View>
-
-      <View style={styles.grid}>
-        <StatCard 
-          title="Total Revenue" 
-          value={`₨${stats?.revenue?.toLocaleString() || '0'}`}
-          icon={DollarSign}
-          color={Colors.dark.amber}
-          trend={12}
-        />
-        <StatCard 
-          title="Total Sales" 
-          value={stats?.totalOrders || '0'}
-          icon={ShoppingBag}
-          color="#6366f1"
-          trend={8}
-        />
-        <StatCard 
-          title="New Customers" 
-          value={stats?.totalCustomers || '0'}
-          icon={Users}
-          color="#10b981"
-          trend={15}
-        />
-        <StatCard 
-          title="Active Products" 
-          value={stats?.totalProducts || '0'}
-          icon={TrendingUp}
-          color="#ec4899"
-        />
-      </View>
-
-      <Text style={styles.sectionTitle}>Performance Overview</Text>
-      <View style={styles.chartPlaceholder}>
-        <View style={styles.chartBarGroup}>
-          {[40, 70, 45, 90, 65, 80, 50].map((h, i) => (
-            <View key={i} style={[styles.chartBar, { height: h }]} />
-          ))}
+    <SafeAreaView style={styles.container} edges={['top']}>
+      <ScrollView
+        style={styles.container}
+        refreshControl={
+          <RefreshControl
+            refreshing={statsQuery.isRefetching}
+            onRefresh={() => statsQuery.refetch()}
+            tintColor="#fbbf24"
+          />
+        }
+        showsVerticalScrollIndicator={false}
+      >
+        <View style={styles.header}>
+          <Text style={styles.title}>Analytics</Text>
+          <TouchableOpacity style={styles.detailedReportsBtn} onPress={() => router.push('/reports' as any)}>
+            <FileText size={16} color={Colors.dark.amber} />
+            <Text style={styles.detailedReportsText}>Full Reports</Text>
+          </TouchableOpacity>
         </View>
-        <View style={styles.chartLabels}>
-          {['M', 'T', 'W', 'T', 'F', 'S', 'S'].map((l, i) => (
-            <Text key={i} style={styles.chartLabel}>{l}</Text>
-          ))}
-        </View>
-      </View>
 
-      <Text style={styles.sectionTitle}>Recent Insights</Text>
-      <View style={styles.insightCard}>
-        <Text style={styles.insightText}>
-          Your sales are up by <Text style={{ color: '#10b981', fontWeight: '800' }}>12%</Text> compared to last week. Most of the revenue is coming from <Text style={{ color: Colors.dark.amber, fontWeight: '800' }}>Grocery</Text> category.
-        </Text>
-      </View>
-      
-      <View style={{ height: 40 }} />
-    </ScrollView>
+        {statsQuery.isError && !statsQuery.data && (
+          <View style={styles.errorBox}>
+            <AlertCircle size={16} color="#fda4af" />
+            <Text style={styles.errorText}>Unable to fetch live analytics.</Text>
+            <TouchableOpacity onPress={() => statsQuery.refetch()}>
+              <Text style={styles.retryText}>Retry</Text>
+            </TouchableOpacity>
+          </View>
+        )}
+
+        <View style={styles.grid}>
+          <View style={styles.statCard}>
+            <View style={[styles.iconBox, { backgroundColor: 'rgba(245,158,11,0.14)' }]}>
+              <DollarSign size={20} color={Colors.dark.amber} />
+            </View>
+            <Text style={styles.statLabel}>Today Revenue</Text>
+            <Text style={styles.statValue}>{formatPkr(todayTotal)}</Text>
+          </View>
+
+          <View style={styles.statCard}>
+            <View style={[styles.iconBox, { backgroundColor: 'rgba(16,185,129,0.14)' }]}>
+              <TrendingUp size={20} color="#10b981" />
+            </View>
+            <Text style={styles.statLabel}>Today Profit</Text>
+            <Text style={[styles.statValue, { color: '#34d399' }]}>{formatPkr(stats.todayProfit || 0)}</Text>
+          </View>
+
+          <View style={styles.statCard}>
+            <View style={[styles.iconBox, { backgroundColor: 'rgba(99,102,241,0.14)' }]}>
+              <Users size={20} color="#818cf8" />
+            </View>
+            <Text style={styles.statLabel}>Total Customers</Text>
+            <Text style={styles.statValue}>{stats.totalCustomers ?? 0}</Text>
+          </View>
+
+          <View style={styles.statCard}>
+            <View style={[styles.iconBox, { backgroundColor: 'rgba(244,63,94,0.14)' }]}>
+              <ShoppingBag size={20} color={Colors.dark.rose} />
+            </View>
+            <Text style={styles.statLabel}>Active Products</Text>
+            <Text style={styles.statValue}>{stats.totalProducts ?? 0}</Text>
+          </View>
+        </View>
+
+        {/* Cash vs Udhar Ratio */}
+        <View style={styles.card}>
+          <Text style={styles.sectionTitle}>Today Collection Split</Text>
+          <View style={styles.splitRow}>
+            <Text style={styles.splitLabel}>Cash: {cashPct}% ({formatPkr(todayCash)})</Text>
+            <Text style={[styles.splitLabel, { color: '#fb7185' }]}>
+              Udhar: {udharPct}% ({formatPkr(todayUdhar)})
+            </Text>
+          </View>
+          <View style={styles.splitBarTrack}>
+            <View style={[styles.splitBarCash, { flex: Math.max(cashPct, 1) }]} />
+            {udharPct > 0 && <View style={[styles.splitBarUdhar, { flex: udharPct }]} />}
+          </View>
+        </View>
+
+        {/* 7-Day Real Trend Bars */}
+        <View style={styles.card}>
+          <Text style={styles.sectionTitle}>7-Day Revenue Breakdown</Text>
+          {trend.length === 0 ? (
+            <Text style={styles.emptyHint}>No 7-day trend data loaded yet. Pull down to refresh.</Text>
+          ) : (
+            <View style={styles.chartBarGroup}>
+              {trend.map((day) => {
+                const hCash = Math.round(((day.cash || 0) / maxTotal) * 110);
+                const hUdhar = Math.round(((day.udhar || 0) / maxTotal) * 110);
+                return (
+                  <View key={day.date} style={styles.barColumn}>
+                    <Text style={styles.barValueLabel}>
+                      {day.total >= 1000 ? `${(day.total / 1000).toFixed(1)}k` : Math.round(day.total)}
+                    </Text>
+                    <View style={styles.barStack}>
+                      {hUdhar > 0 && (
+                        <View style={{ height: hUdhar, width: 18, backgroundColor: '#f43f5e' }} />
+                      )}
+                      {hCash > 0 && (
+                        <View style={{ height: hCash, width: 18, backgroundColor: '#f59e0b' }} />
+                      )}
+                    </View>
+                    <Text style={styles.chartLabel}>{day.label}</Text>
+                  </View>
+                );
+              })}
+            </View>
+          )}
+        </View>
+
+        {/* Live Insights */}
+        <View style={[styles.card, { marginBottom: 32 }]}>
+          <Text style={styles.sectionTitle}>Store Health Insights</Text>
+          <Text style={styles.insightText}>
+            Outstanding Udhar is{' '}
+            <Text style={{ color: '#fb7185', fontWeight: '800' }}>{formatPkr(stats.totalUdhar || 0)}</Text>{' '}
+            across{' '}
+            <Text style={{ color: '#fff', fontWeight: '800' }}>{stats.activeDebtorsCount ?? 0}</Text>{' '}
+            customers. Total stock valuation sits at{' '}
+            <Text style={{ color: '#fbbf24', fontWeight: '800' }}>{formatPkr(stats.totalStockValue || 0)}</Text>, with{' '}
+            <Text style={{ color: '#f43f5e', fontWeight: '800' }}>
+              {(stats.lowStock || 0) + (stats.outOfStock || 0)}
+            </Text>{' '}
+            items needing restock.
+          </Text>
+        </View>
+      </ScrollView>
+    </SafeAreaView>
   );
 }
 
@@ -131,139 +173,161 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    padding: 20,
-    paddingTop: 60,
+    paddingHorizontal: 20,
+    paddingTop: 12,
+    paddingBottom: 14,
   },
   title: {
-    fontSize: 28,
+    fontSize: 26,
     fontWeight: '900',
     color: '#fff',
-  },
-  datePicker: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: 'rgba(255,255,255,0.05)',
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: 10,
-    gap: 8,
   },
   detailedReportsBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: 'rgba(245,158,11,0.1)',
+    backgroundColor: 'rgba(245,158,11,0.12)',
     paddingHorizontal: 12,
     paddingVertical: 8,
     borderRadius: 12,
-    gap: 8,
+    gap: 6,
     borderWidth: 1,
-    borderColor: 'rgba(245,158,11,0.2)',
+    borderColor: 'rgba(245,158,11,0.25)',
   },
   detailedReportsText: {
     color: Colors.dark.amber,
     fontSize: 12,
     fontWeight: '800',
   },
-  dateText: {
-    color: '#fff',
+  errorBox: {
+    marginHorizontal: 20,
+    marginBottom: 14,
+    padding: 12,
+    borderRadius: 14,
+    backgroundColor: 'rgba(244,63,94,0.14)',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  errorText: {
+    color: '#fda4af',
+    flex: 1,
     fontSize: 12,
     fontWeight: '700',
+  },
+  retryText: {
+    color: '#fff',
+    fontWeight: '900',
+    fontSize: 12,
   },
   grid: {
-    padding: 20,
+    paddingHorizontal: 20,
     flexDirection: 'row',
     flexWrap: 'wrap',
-    justifyContent: 'space-between',
-    gap: 15,
+    gap: 10,
+    marginBottom: 16,
   },
   statCard: {
-    width: (width - 55) / 2,
+    width: '48.3%',
     backgroundColor: 'rgba(255,255,255,0.03)',
-    borderRadius: 24,
-    padding: 20,
+    borderRadius: 20,
+    padding: 16,
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.06)',
+    borderColor: 'rgba(255,255,255,0.07)',
   },
   iconBox: {
-    width: 44,
-    height: 44,
-    borderRadius: 14,
+    width: 38,
+    height: 38,
+    borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',
-    marginBottom: 15,
+    marginBottom: 10,
   },
   statLabel: {
-    fontSize: 12,
-    color: 'rgba(255,255,255,0.4)',
-    fontWeight: '600',
-    marginBottom: 4,
-  },
-  statValue: {
-    fontSize: 18,
-    fontWeight: '800',
-    color: '#fff',
-    marginBottom: 6,
-  },
-  trendRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-  },
-  trendText: {
-    fontSize: 10,
+    color: 'rgba(255,255,255,0.55)',
+    fontSize: 11,
     fontWeight: '700',
   },
-  sectionTitle: {
+  statValue: {
+    color: '#fff',
     fontSize: 18,
+    fontWeight: '900',
+    marginTop: 4,
+  },
+  card: {
+    marginHorizontal: 20,
+    marginBottom: 16,
+    backgroundColor: 'rgba(255,255,255,0.03)',
+    borderRadius: 20,
+    padding: 18,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.07)',
+  },
+  sectionTitle: {
+    fontSize: 14,
     fontWeight: '800',
     color: '#fff',
-    marginHorizontal: 20,
-    marginTop: 10,
-    marginBottom: 15,
+    marginBottom: 12,
   },
-  chartPlaceholder: {
-    marginHorizontal: 20,
-    backgroundColor: 'rgba(255,255,255,0.02)',
-    borderRadius: 24,
-    padding: 25,
-    borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.04)',
+  splitRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    marginBottom: 8,
+  },
+  splitLabel: {
+    color: '#fbbf24',
+    fontSize: 11,
+    fontWeight: '800',
+  },
+  splitBarTrack: {
+    height: 10,
+    borderRadius: 5,
+    backgroundColor: 'rgba(255,255,255,0.06)',
+    flexDirection: 'row',
+    overflow: 'hidden',
+  },
+  splitBarCash: {
+    backgroundColor: '#f59e0b',
+  },
+  splitBarUdhar: {
+    backgroundColor: '#f43f5e',
   },
   chartBarGroup: {
     flexDirection: 'row',
+    justifyContent: 'space-between',
     alignItems: 'flex-end',
-    justifyContent: 'space-between',
-    height: 100,
-    marginBottom: 15,
+    height: 150,
+    paddingTop: 12,
   },
-  chartBar: {
-    width: 12,
-    backgroundColor: Colors.dark.amber,
-    borderRadius: 6,
-    opacity: 0.8,
+  barColumn: {
+    flex: 1,
+    alignItems: 'center',
+    gap: 6,
   },
-  chartLabels: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    paddingHorizontal: 2,
-  },
-  chartLabel: {
-    fontSize: 10,
-    color: 'rgba(255,255,255,0.3)',
+  barValueLabel: {
+    color: 'rgba(255,255,255,0.5)',
+    fontSize: 9,
     fontWeight: '700',
   },
-  insightCard: {
-    marginHorizontal: 20,
-    backgroundColor: 'rgba(245,158,11,0.05)',
-    borderRadius: 20,
-    padding: 20,
-    borderWidth: 1,
-    borderColor: 'rgba(245,158,11,0.1)',
+  barStack: {
+    height: 110,
+    width: 18,
+    backgroundColor: 'rgba(255,255,255,0.04)',
+    borderRadius: 6,
+    justifyContent: 'flex-end',
+    overflow: 'hidden',
+  },
+  chartLabel: {
+    color: 'rgba(255,255,255,0.65)',
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  emptyHint: {
+    color: 'rgba(255,255,255,0.45)',
+    fontSize: 12,
   },
   insightText: {
-    color: 'rgba(255,255,255,0.6)',
-    fontSize: 14,
-    lineHeight: 22,
-    fontWeight: '500',
+    color: 'rgba(255,255,255,0.75)',
+    fontSize: 13,
+    lineHeight: 20,
   },
 });

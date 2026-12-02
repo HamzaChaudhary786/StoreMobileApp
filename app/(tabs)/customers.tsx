@@ -1,175 +1,171 @@
-import React, { useState, useEffect } from 'react';
-import { StyleSheet, View, Text, FlatList, TextInput, RefreshControl, TouchableOpacity, Modal, ActivityIndicator, Alert, Platform } from 'react-native';
+import React, { useState, useMemo } from 'react';
+import {
+  StyleSheet,
+  View,
+  Text,
+  FlatList,
+  TextInput,
+  RefreshControl,
+  TouchableOpacity,
+  Alert,
+  Modal,
+  KeyboardAvoidingView,
+  Platform,
+  ScrollView,
+  Linking,
+} from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useRouter } from 'expo-router';
+import {
+  Search,
+  UserPlus,
+  ChevronRight,
+  Phone,
+  MapPin,
+  X,
+  ScanLine,
+  AlertTriangle,
+  MessageCircle,
+} from 'lucide-react-native';
 import { api } from '../../lib/api';
 import { Colors } from '../../constants/theme';
-import { Search, User, Phone, CreditCard, Plus, X, UserPlus, TrendingDown, Users, AlertCircle, ChevronRight, ScanLine, AlertTriangle } from 'lucide-react-native';
-import { useRouter, useFocusEffect } from 'expo-router';
-import { LinearGradient } from 'expo-linear-gradient';
+import { MOBILE_QUERY_KEYS } from '../../lib/queryClient';
+import { rankSearchMatches } from '../../lib/searchRank';
+import { formatPkr, buildWhatsAppUrl } from '../../lib/formatters';
 
 export default function CustomersScreen() {
   const router = useRouter();
-  const [customers, setCustomers] = useState<any[]>([]);
-  const [search, setSearch] = useState('');
-  const [refreshing, setRefreshing] = useState(false);
-  const [modalVisible, setModalVisible] = useState(false);
-  const [loading, setLoading] = useState(false);
-  const [filterMode, setFilterMode] = useState<'all' | 'debtors' | 'missing_price'>('all');
+  const queryClient = useQueryClient();
 
-  const [form, setForm] = useState({
-    name: '',
-    phone: '',
-    address: '',
+  const [search, setSearch] = useState('');
+  const [customerFilter, setCustomerFilter] = useState<'all' | 'debtors' | 'missing_price'>('all');
+  const [modalVisible, setModalVisible] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [newCustomer, setNewCustomer] = useState({ name: '', phone: '', address: '' });
+
+  const customersQuery = useQuery<any[]>({
+    queryKey: MOBILE_QUERY_KEYS.customers,
+    queryFn: async () => {
+      const response = await api.get('/customers');
+      return Array.isArray(response.data) ? response.data : [];
+    },
+    staleTime: 60 * 1000,
   });
 
-  const fetchCustomers = async () => {
-    try {
-      const response = await api.get('/customers');
-      setCustomers(Array.isArray(response.data) ? response.data : []);
-    } catch (error: any) {
-      console.error('Failed to fetch customers', error?.response?.data || error?.message);
-    }
-  };
+  const customers = useMemo(() => customersQuery.data ?? [], [customersQuery.data]);
 
-  useEffect(() => {
-    fetchCustomers();
-  }, []);
-
-  useFocusEffect(
-    React.useCallback(() => {
-      fetchCustomers();
-    }, [])
-  );
-
-  const onRefresh = React.useCallback(() => {
-    setRefreshing(true);
-    fetchCustomers().then(() => setRefreshing(false));
-  }, []);
-
-  const handleAddCustomer = async () => {
-    if (!form.name || !form.phone) {
-      Alert.alert('Error', 'Name and Phone are required');
+  const handleCreateCustomer = async () => {
+    if (!newCustomer.name.trim() || !newCustomer.phone.trim()) {
+      Alert.alert('Missing Details', 'Name and phone number are required.');
       return;
     }
-
-    setLoading(true);
+    if (submitting) return;
+    setSubmitting(true);
     try {
-      await api.post('/customers', form);
-      Alert.alert('Success', 'Customer added successfully! 👤');
+      await api.post('/customers', newCustomer);
       setModalVisible(false);
-      setForm({ name: '', phone: '', address: '' });
-      fetchCustomers();
+      setNewCustomer({ name: '', phone: '', address: '' });
+      queryClient.invalidateQueries({ queryKey: MOBILE_QUERY_KEYS.customers });
+      queryClient.invalidateQueries({ queryKey: MOBILE_QUERY_KEYS.stats });
+      Alert.alert('Success', 'Customer added successfully');
     } catch (error: any) {
-      Alert.alert('Error', error.response?.data?.message || 'Failed to add customer');
+      Alert.alert('Error', error?.response?.data?.message || 'Failed to add customer');
     } finally {
-      setLoading(false);
+      setSubmitting(false);
     }
   };
 
-  const filteredCustomers = customers
-    .filter(c => {
-      if (filterMode === 'debtors' && (c.currentBalance || 0) <= 0) return false;
-      if (filterMode === 'missing_price' && (c.missingPriceCount || 0) <= 0) return false;
-      if (!search) return true;
-      const searchLower = search.toLowerCase();
-      const nameLower = (c.name || '').toLowerCase();
-      const phoneLower = (c.phone || '').toLowerCase();
-      
-      const words = searchLower.split(/\s+/).filter(w => w.length > 0);
-      return words.every(word => nameLower.includes(word) || phoneLower.includes(word));
-    })
-    .sort((a, b) => {
-      if (!search) return 0;
-      const searchLower = search.toLowerCase();
-      const aName = (a.name || '').toLowerCase();
-      const bName = (b.name || '').toLowerCase();
-      
-      const aExact = aName === searchLower || a.phone === searchLower;
-      const bExact = bName === searchLower || b.phone === searchLower;
-      if (aExact && !bExact) return -1;
-      if (!aExact && bExact) return 1;
-      
-      const aStarts = aName.startsWith(searchLower) || (a.phone || '').startsWith(searchLower);
-      const bStarts = bName.startsWith(searchLower) || (b.phone || '').startsWith(searchLower);
-      if (aStarts && !bStarts) return -1;
-      if (!aStarts && bStarts) return 1;
-      
-      return aName.localeCompare(bName);
-    });
+  const sendWhatsAppReminder = async (customer: any) => {
+    const msg = [
+      `Assalam-o-Alaikum ${customer.name},`,
+      `Aap ka baqaya Udhar hisab ${formatPkr(customer.currentBalance || 0)} hai.`,
+      `Meharbani farma kar apna hisab clear kar dein. Shukriya!`,
+    ].join('\n');
+    const url = buildWhatsAppUrl(customer.phone || '', msg);
+    if (!url) {
+      Alert.alert('Invalid Phone', 'Customer phone number cannot be opened in WhatsApp.');
+      return;
+    }
+    try {
+      await Linking.openURL(url);
+    } catch {
+      Alert.alert('Error', 'Unable to open WhatsApp on this device.');
+    }
+  };
 
-  const totalOutstanding = customers.reduce((acc, c) => acc + (c.currentBalance || 0), 0);
-  const activeDebtors = customers.filter(c => (c.currentBalance || 0) > 0).length;
+  const totalOutstanding = customers.reduce((sum, c) => sum + (c.currentBalance || 0), 0);
+  const debtorsCount = customers.filter((c) => (c.currentBalance || 0) > 0).length;
+  const missingPriceCustomersCount = customers.filter((c) => (c.missingPriceCount || 0) > 0).length;
+
+  const filteredCustomers = useMemo(() => {
+    const scoped = customers.filter((c) => {
+      if (customerFilter === 'debtors' && (c.currentBalance || 0) <= 0) return false;
+      if (customerFilter === 'missing_price' && (c.missingPriceCount || 0) <= 0) return false;
+      return true;
+    });
+    return rankSearchMatches(scoped, search, (c) => [c.name, c.phone]);
+  }, [customers, customerFilter, search]);
 
   return (
-    <View style={styles.container}>
+    <SafeAreaView style={styles.container} edges={['top']}>
       <View style={styles.header}>
-        <View style={styles.searchSection}>
-          <View style={styles.searchContainer}>
-            <Search size={18} color="rgba(255,255,255,0.3)" style={styles.searchIcon} />
-            <TextInput
-              style={styles.searchInput}
-              placeholder="Search by name or phone..."
-              placeholderTextColor="rgba(255,255,255,0.3)"
-              value={search}
-              onChangeText={setSearch}
-            />
+        <View style={styles.summaryRow}>
+          <View>
+            <Text style={styles.summaryLabel}>Total Udhar</Text>
+            <Text style={styles.summaryValue}>{formatPkr(totalOutstanding)}</Text>
           </View>
-          <TouchableOpacity 
-            style={[styles.addButton, { backgroundColor: 'rgba(99,102,241,0.16)', borderColor: 'rgba(99,102,241,0.35)' }]}
-            onPress={() => router.push('/udhar-scanner' as any)}
-          >
-            <ScanLine size={22} color="#818cf8" />
-          </TouchableOpacity>
-          <TouchableOpacity 
-            style={styles.addButton}
-            onPress={() => setModalVisible(true)}
-          >
-            <UserPlus size={24} color={Colors.dark.amber} />
-          </TouchableOpacity>
+          <View style={styles.headerActionGroup}>
+            <TouchableOpacity
+              style={styles.scannerBtn}
+              onPress={() => router.push('/udhar-scanner' as any)}
+            >
+              <ScanLine size={16} color="#0a0a0f" />
+              <Text style={styles.scannerBtnText}>Scan</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={styles.addBtn} onPress={() => setModalVisible(true)}>
+              <UserPlus size={19} color="#0a0a0f" />
+            </TouchableOpacity>
+          </View>
         </View>
 
-        <View style={styles.statsContainer}>
-          <LinearGradient 
-            colors={['#f43f5e', '#e11d48']} 
-            style={styles.statCard}
-            start={{ x: 0, y: 0 }}
-            end={{ x: 1, y: 1 }}
-          >
-            <TrendingDown size={20} color="#fff" />
-            <View>
-              <Text style={styles.statValue}>₨{totalOutstanding.toLocaleString()}</Text>
-              <Text style={styles.statLabel}>Outstanding</Text>
-            </View>
-          </LinearGradient>
-
-          <LinearGradient 
-            colors={['#f59e0b', '#d97706']} 
-            style={styles.statCard}
-            start={{ x: 0, y: 0 }}
-            end={{ x: 1, y: 1 }}
-          >
-            <Users size={20} color="#fff" />
-            <View>
-              <Text style={styles.statValue}>{activeDebtors}</Text>
-              <Text style={styles.statLabel}>Active Debtors</Text>
-            </View>
-          </LinearGradient>
+        <View style={styles.searchContainer}>
+          <Search size={18} color="rgba(255,255,255,0.4)" style={styles.searchIcon} />
+          <TextInput
+            style={styles.searchInput}
+            placeholder="Search customers by name or phone..."
+            placeholderTextColor="rgba(255,255,255,0.35)"
+            value={search}
+            onChangeText={setSearch}
+          />
+          {search.length > 0 && (
+            <TouchableOpacity onPress={() => setSearch('')}>
+              <X size={16} color="rgba(255,255,255,0.5)" />
+            </TouchableOpacity>
+          )}
         </View>
 
         <View style={styles.filterRow}>
           {[
-            { id: 'all', label: `All (${customers.length})` },
-            { id: 'debtors', label: `Debtors (${activeDebtors})` },
-            { id: 'missing_price', label: `⚠ Missing Price (${customers.filter(c => (c.missingPriceCount || 0) > 0).length})` },
+            { id: 'all' as const, label: `All (${customers.length})` },
+            { id: 'debtors' as const, label: `Debtors (${debtorsCount})` },
+            { id: 'missing_price' as const, label: `Missing (${missingPriceCustomersCount})` },
           ].map((tab) => (
             <TouchableOpacity
               key={tab.id}
-              onPress={() => setFilterMode(tab.id as any)}
               style={[
-                styles.filterChip,
-                filterMode === tab.id && (tab.id === 'missing_price' ? styles.filterChipAmber : styles.filterChipActive)
+                styles.filterTab,
+                customerFilter === tab.id &&
+                  (tab.id === 'missing_price' ? styles.filterTabAmber : styles.filterTabActive),
               ]}
+              onPress={() => setCustomerFilter(tab.id)}
             >
-              <Text style={[styles.filterChipText, filterMode === tab.id && { color: '#000' }]}>
+              <Text
+                style={[
+                  styles.filterTabText,
+                  customerFilter === tab.id && styles.filterTabTextActive,
+                ]}
+              >
                 {tab.label}
               </Text>
             </TouchableOpacity>
@@ -179,108 +175,137 @@ export default function CustomersScreen() {
 
       <FlatList
         data={filteredCustomers}
-        keyExtractor={(item: { id: any; }) => item.id}
-        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="#fff" />}
-        renderItem={({ item }: { item: any }) => (
-          <TouchableOpacity 
-            style={[styles.customerCard, (item.missingPriceCount || 0) > 0 && { borderColor: 'rgba(251,191,36,0.55)' }]}
-            onPress={() => router.push(`/customer/${item?.id}` as any)}
+        keyExtractor={(item) => item.id}
+        initialNumToRender={12}
+        maxToRenderPerBatch={15}
+        windowSize={7}
+        removeClippedSubviews
+        refreshControl={
+          <RefreshControl
+            refreshing={customersQuery.isRefetching}
+            onRefresh={() => customersQuery.refetch()}
+            tintColor="#fbbf24"
+          />
+        }
+        renderItem={({ item }) => (
+          <TouchableOpacity
+            style={styles.customerCard}
+            onPress={() => router.push({ pathname: '/customer/[id]', params: { id: item.id } })}
           >
-            <View style={styles.avatarContainer}>
-              <User size={24} color="#6366f1" />
+            <View style={styles.avatar}>
+              <Text style={styles.avatarText}>{(item.name || '?').charAt(0).toUpperCase()}</Text>
             </View>
+
             <View style={{ flex: 1 }}>
-              <Text style={styles.customerName}>{item.name}</Text>
-              <View style={styles.infoRow}>
-                <Phone size={14} color="rgba(255,255,255,0.4)" style={{ marginRight: 5 }} />
-                <Text style={styles.infoText}>{item.phone}</Text>
+              <View style={styles.nameRow}>
+                <Text style={styles.name}>{item.name}</Text>
+                {(item.missingPriceCount || 0) > 0 && (
+                  <View style={styles.missingBadge}>
+                    <AlertTriangle size={10} color="#fbbf24" />
+                    <Text style={styles.missingBadgeText}>{item.missingPriceCount}</Text>
+                  </View>
+                )}
               </View>
-              {(item.missingPriceCount || 0) > 0 && (
-                <View style={styles.missingPriceBadge}>
-                  <AlertTriangle size={11} color="#000" />
-                  <Text style={styles.missingPriceBadgeText}>{item.missingPriceCount} Price Missing</Text>
+              <View style={styles.metaRow}>
+                <Phone size={12} color="rgba(255,255,255,0.45)" />
+                <Text style={styles.metaText}>{item.phone}</Text>
+              </View>
+              {!!item.address && (
+                <View style={styles.metaRow}>
+                  <MapPin size={12} color="rgba(255,255,255,0.45)" />
+                  <Text style={styles.metaText} numberOfLines={1}>
+                    {item.address}
+                  </Text>
                 </View>
               )}
             </View>
-            <View style={styles.balanceContainer}>
-              <Text style={styles.balanceLabel}>Udhar Balance</Text>
-              <Text style={[styles.balanceValue, (item.currentBalance || 0) > 0 && { color: Colors.dark.rose }]}>
-                ₨{(item.currentBalance || 0).toLocaleString()}
+
+            <View style={styles.rightCol}>
+              <Text style={[styles.balance, (item.currentBalance || 0) > 0 && { color: Colors.dark.rose }]}>
+                {formatPkr(item.currentBalance || 0)}
               </Text>
+              {(item.currentBalance || 0) > 0 && (
+                <TouchableOpacity
+                  style={styles.waBtn}
+                  onPress={(e) => {
+                    e.stopPropagation();
+                    sendWhatsAppReminder(item);
+                  }}
+                >
+                  <MessageCircle size={13} color="#10b981" />
+                  <Text style={styles.waText}>Remind</Text>
+                </TouchableOpacity>
+              )}
             </View>
-            <ChevronRight size={18} color="rgba(255,255,255,0.1)" style={{ marginLeft: 10 }} />
+            <ChevronRight size={18} color="rgba(255,255,255,0.25)" style={{ marginLeft: 4 }} />
           </TouchableOpacity>
         )}
-        contentContainerStyle={styles.listContent}
         ListEmptyComponent={
-          <View style={styles.emptyContainer}>
-            <Users size={60} color="rgba(255,255,255,0.05)" />
-            <Text style={styles.emptyText}>No customers found</Text>
+          <View style={styles.emptyBox}>
+            <Text style={styles.emptyText}>No customers found.</Text>
           </View>
         }
+        contentContainerStyle={styles.listContent}
       />
 
-      <Modal
-        visible={modalVisible}
-        animationType="slide"
-        transparent={true}
-        onRequestClose={() => setModalVisible(false)}
-      >
-        <View style={styles.modalOverlay}>
-          <View style={styles.modalContent}>
-            <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>Add New Customer</Text>
-              <TouchableOpacity onPress={() => setModalVisible(false)}>
-                <X size={24} color="#fff" />
-              </TouchableOpacity>
-            </View>
+      <Modal visible={modalVisible} animationType="slide" transparent onRequestClose={() => setModalVisible(false)}>
+        <KeyboardAvoidingView
+          style={styles.modalOverlay}
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        >
+          <ScrollView
+            contentContainerStyle={styles.modalScroll}
+            keyboardShouldPersistTaps="handled"
+          >
+            <View style={styles.modalCard}>
+              <View style={styles.modalHeader}>
+                <Text style={styles.modalTitle}>New Customer</Text>
+                <TouchableOpacity onPress={() => setModalVisible(false)}>
+                  <X size={22} color="rgba(255,255,255,0.6)" />
+                </TouchableOpacity>
+              </View>
 
-            <View style={styles.inputGroup}>
               <Text style={styles.inputLabel}>Full Name *</Text>
               <TextInput
-                style={styles.modalInput}
-                value={form.name}
-                onChangeText={(val: any) => setForm({ ...form, name: val })}
-                placeholder="e.g. John Doe"
-                placeholderTextColor="rgba(255,255,255,0.2)"
+                style={styles.input}
+                placeholder="e.g. Tariq Mahmood"
+                placeholderTextColor="rgba(255,255,255,0.3)"
+                value={newCustomer.name}
+                onChangeText={(name) => setNewCustomer({ ...newCustomer, name })}
               />
-            </View>
 
-            <View style={styles.inputGroup}>
-              <Text style={styles.inputLabel}>Phone Number *</Text>
+              <Text style={styles.inputLabel}>WhatsApp / Phone *</Text>
               <TextInput
-                style={styles.modalInput}
-                value={form.phone}
-                onChangeText={(val: any) => setForm({ ...form, phone: val })}
-                placeholder="e.g. 03001234567"
-                placeholderTextColor="rgba(255,255,255,0.2)"
+                style={styles.input}
+                placeholder="0300 1234567"
+                placeholderTextColor="rgba(255,255,255,0.3)"
                 keyboardType="phone-pad"
+                value={newCustomer.phone}
+                onChangeText={(phone) => setNewCustomer({ ...newCustomer, phone })}
               />
-            </View>
 
-            <View style={styles.inputGroup}>
-              <Text style={styles.inputLabel}>Address</Text>
+              <Text style={styles.inputLabel}>Address (Optional)</Text>
               <TextInput
-                style={[styles.modalInput, { height: 80, textAlignVertical: 'top', paddingTop: 12 }]}
-                value={form.address}
-                onChangeText={(val: any) => setForm({ ...form, address: val })}
-                placeholder="Street address, City"
-                placeholderTextColor="rgba(255,255,255,0.2)"
+                style={[styles.input, { height: 74, textAlignVertical: 'top', paddingTop: 12 }]}
+                placeholder="Mohalla / Street address..."
+                placeholderTextColor="rgba(255,255,255,0.3)"
                 multiline
+                value={newCustomer.address}
+                onChangeText={(address) => setNewCustomer({ ...newCustomer, address })}
               />
-            </View>
 
-            <TouchableOpacity 
-              style={styles.saveButton}
-              onPress={handleAddCustomer}
-              disabled={loading}
-            >
-              {loading ? <ActivityIndicator color="#0a0a0f" /> : <Text style={styles.saveText}>Save Customer</Text>}
-            </TouchableOpacity>
-          </View>
-        </View>
+              <TouchableOpacity
+                style={[styles.saveBtn, submitting && { opacity: 0.6 }]}
+                onPress={handleCreateCustomer}
+                disabled={submitting}
+              >
+                <Text style={styles.saveBtnText}>{submitting ? 'Saving...' : 'Create Customer'}</Text>
+              </TouchableOpacity>
+            </View>
+          </ScrollView>
+        </KeyboardAvoidingView>
       </Modal>
-    </View>
+    </SafeAreaView>
   );
 }
 
@@ -290,230 +315,247 @@ const styles = StyleSheet.create({
     backgroundColor: '#0c0c14',
   },
   header: {
-    paddingTop: Platform.OS === 'ios' ? 60 : 40,
-    backgroundColor: '#151718',
-    borderBottomLeftRadius: 30,
-    borderBottomRightRadius: 30,
-    paddingBottom: 25,
+    paddingHorizontal: 18,
+    paddingTop: 10,
+    paddingBottom: 12,
+    gap: 12,
   },
-  searchSection: {
+  summaryRow: {
     flexDirection: 'row',
+    justifyContent: 'space-between',
     alignItems: 'center',
-    paddingHorizontal: 20,
-    paddingBottom: 20,
-    gap: 12,
   },
-  statsContainer: {
-    flexDirection: 'row',
-    paddingHorizontal: 20,
-    gap: 12,
-  },
-  statCard: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    padding: 15,
-    borderRadius: 20,
-    gap: 12,
-  },
-  statValue: {
-    fontSize: 18,
-    fontWeight: '900',
-    color: '#fff',
-  },
-  statLabel: {
-    fontSize: 10,
-    color: 'rgba(255,255,255,0.7)',
+  summaryLabel: {
+    color: 'rgba(255,255,255,0.5)',
+    fontSize: 12,
     fontWeight: '700',
-    textTransform: 'uppercase',
+  },
+  summaryValue: {
+    color: '#fb7185',
+    fontSize: 24,
+    fontWeight: '900',
+    marginTop: 2,
+  },
+  headerActionGroup: {
+    flexDirection: 'row',
+    gap: 10,
+    alignItems: 'center',
+  },
+  scannerBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: '#f59e0b',
+    paddingHorizontal: 14,
+    height: 42,
+    borderRadius: 13,
+  },
+  scannerBtnText: {
+    color: '#0a0a0f',
+    fontWeight: '900',
+    fontSize: 13,
+  },
+  addBtn: {
+    width: 42,
+    height: 42,
+    borderRadius: 13,
+    backgroundColor: '#fbbf24',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   searchContainer: {
-    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: 'rgba(255,255,255,0.05)',
-    borderRadius: 16,
-    paddingHorizontal: 15,
+    backgroundColor: 'rgba(255,255,255,0.06)',
+    borderRadius: 14,
+    paddingHorizontal: 14,
     borderWidth: 1,
     borderColor: 'rgba(255,255,255,0.1)',
+    height: 48,
   },
   searchIcon: {
     marginRight: 8,
   },
   searchInput: {
     flex: 1,
-    height: 50,
     color: '#fff',
     fontSize: 15,
   },
-  addButton: {
-    width: 50,
-    height: 50,
-    borderRadius: 16,
-    backgroundColor: 'rgba(245,158,11,0.1)',
+  filterRow: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  filterTab: {
+    flex: 1,
+    paddingVertical: 8,
+    borderRadius: 11,
+    backgroundColor: 'rgba(255,255,255,0.05)',
     alignItems: 'center',
-    justifyContent: 'center',
-    borderWidth: 1,
-    borderColor: 'rgba(245,158,11,0.2)',
+  },
+  filterTabActive: {
+    backgroundColor: '#f59e0b',
+  },
+  filterTabAmber: {
+    backgroundColor: '#fbbf24',
+  },
+  filterTabText: {
+    color: 'rgba(255,255,255,0.65)',
+    fontSize: 11,
+    fontWeight: '800',
+  },
+  filterTabTextActive: {
+    color: '#0a0a0f',
   },
   listContent: {
-    paddingHorizontal: 20,
-    paddingBottom: 20,
+    paddingHorizontal: 18,
+    paddingBottom: 30,
   },
   customerCard: {
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: 'rgba(255,255,255,0.03)',
-    borderRadius: 20,
-    padding: 16,
-    marginBottom: 12,
+    borderRadius: 18,
+    padding: 14,
+    marginBottom: 10,
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.06)',
+    borderColor: 'rgba(255,255,255,0.07)',
   },
-  avatarContainer: {
-    width: 50,
-    height: 50,
-    borderRadius: 25,
-    backgroundColor: 'rgba(99,102,241,0.1)',
+  avatar: {
+    width: 44,
+    height: 44,
+    borderRadius: 14,
+    backgroundColor: 'rgba(99,102,241,0.2)',
     alignItems: 'center',
     justifyContent: 'center',
-    marginRight: 15,
+    marginRight: 12,
   },
-  customerName: {
-    fontSize: 16,
-    fontWeight: '700',
-    color: '#fff',
-    marginBottom: 4,
+  avatarText: {
+    color: '#a5b4fc',
+    fontSize: 18,
+    fontWeight: '900',
   },
-  infoRow: {
+  nameRow: {
     flexDirection: 'row',
     alignItems: 'center',
+    gap: 6,
   },
-  infoText: {
-    fontSize: 14,
-    color: 'rgba(255,255,255,0.4)',
-    fontWeight: '500',
-  },
-  balanceContainer: {
-    alignItems: 'flex-end',
-  },
-  balanceLabel: {
-    fontSize: 10,
-    color: 'rgba(255,255,255,0.4)',
-    fontWeight: '600',
-    textTransform: 'uppercase',
-    marginBottom: 2,
-  },
-  balanceValue: {
-    fontSize: 16,
+  name: {
+    color: '#fff',
+    fontSize: 15,
     fontWeight: '800',
+  },
+  missingBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    backgroundColor: 'rgba(245,158,11,0.18)',
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 6,
+  },
+  missingBadgeText: {
+    color: '#fbbf24',
+    fontSize: 10,
+    fontWeight: '900',
+  },
+  metaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    marginTop: 3,
+  },
+  metaText: {
+    color: 'rgba(255,255,255,0.5)',
+    fontSize: 12,
+  },
+  rightCol: {
+    alignItems: 'flex-end',
+    gap: 4,
+    marginLeft: 8,
+  },
+  balance: {
     color: '#10b981',
+    fontSize: 14,
+    fontWeight: '900',
+  },
+  waBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: 'rgba(16,185,129,0.15)',
+    borderRadius: 8,
+    paddingHorizontal: 7,
+    paddingVertical: 4,
+  },
+  waText: {
+    color: '#34d399',
+    fontSize: 10,
+    fontWeight: '800',
+  },
+  emptyBox: {
+    paddingVertical: 60,
+    alignItems: 'center',
+  },
+  emptyText: {
+    color: 'rgba(255,255,255,0.45)',
+    fontSize: 14,
   },
   modalOverlay: {
     flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.8)',
-    justifyContent: 'flex-end',
+    backgroundColor: 'rgba(0,0,0,0.75)',
+    justifyContent: 'center',
   },
-  modalContent: {
-    backgroundColor: '#151718',
-    borderTopLeftRadius: 30,
-    borderTopRightRadius: 30,
-    padding: 25,
-    paddingBottom: 40,
+  modalScroll: {
+    flexGrow: 1,
+    justifyContent: 'center',
+    padding: 20,
+  },
+  modalCard: {
+    backgroundColor: '#131420',
+    borderRadius: 24,
+    padding: 20,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.1)',
+    gap: 10,
   },
   modalHeader: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    marginBottom: 25,
+    marginBottom: 8,
   },
   modalTitle: {
-    fontSize: 20,
-    fontWeight: '800',
     color: '#fff',
-  },
-  inputGroup: {
-    marginBottom: 20,
+    fontSize: 18,
+    fontWeight: '900',
   },
   inputLabel: {
-    fontSize: 13,
-    color: 'rgba(255,255,255,0.5)',
-    fontWeight: '600',
-    marginBottom: 8,
-    marginLeft: 4,
+    color: 'rgba(255,255,255,0.55)',
+    fontSize: 11,
+    fontWeight: '800',
+    textTransform: 'uppercase',
   },
-  modalInput: {
-    backgroundColor: 'rgba(255,255,255,0.03)',
-    borderRadius: 14,
+  input: {
+    backgroundColor: 'rgba(255,255,255,0.05)',
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.08)',
-    height: 52,
-    paddingHorizontal: 16,
+    borderColor: 'rgba(255,255,255,0.12)',
+    borderRadius: 14,
+    paddingHorizontal: 14,
+    height: 48,
     color: '#fff',
     fontSize: 15,
   },
-  saveButton: {
-    height: 54,
-    backgroundColor: Colors.dark.amber,
-    borderRadius: 16,
+  saveBtn: {
+    backgroundColor: '#f59e0b',
+    height: 50,
+    borderRadius: 14,
     alignItems: 'center',
     justifyContent: 'center',
-    marginTop: 10,
+    marginTop: 8,
   },
-  saveText: {
+  saveBtnText: {
     color: '#0a0a0f',
-    fontSize: 16,
-    fontWeight: '800',
-  },
-  emptyContainer: {
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingTop: 100,
-  },
-  emptyText: {
-    color: 'rgba(255,255,255,0.2)',
-    fontSize: 16,
-    fontWeight: '700',
-    marginTop: 15,
-  },
-  filterRow: {
-    flexDirection: 'row',
-    gap: 8,
-    paddingHorizontal: 20,
-    marginTop: 14,
-    flexWrap: 'wrap',
-  },
-  filterChip: {
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 10,
-    backgroundColor: 'rgba(255,255,255,0.06)',
-  },
-  filterChipActive: {
-    backgroundColor: '#fff',
-  },
-  filterChipAmber: {
-    backgroundColor: '#fbbf24',
-  },
-  filterChipText: {
-    color: 'rgba(255,255,255,0.75)',
-    fontSize: 11,
-    fontWeight: '800',
-  },
-  missingPriceBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    alignSelf: 'flex-start',
-    marginTop: 5,
-    paddingHorizontal: 7,
-    paddingVertical: 2,
-    borderRadius: 6,
-    backgroundColor: '#fbbf24',
-  },
-  missingPriceBadgeText: {
-    color: '#000',
-    fontSize: 10,
+    fontSize: 15,
     fontWeight: '900',
   },
 });

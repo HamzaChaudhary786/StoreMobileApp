@@ -1,11 +1,17 @@
 import React, { useState, useEffect } from 'react';
-import { StyleSheet, View, Text, ScrollView, TouchableOpacity, ActivityIndicator, Alert, Modal, TextInput, FlatList, Platform, Image } from 'react-native';
-import { useLocalSearchParams, useRouter, useFocusEffect } from 'expo-router';
-import { api } from '../../lib/api';
+import { StyleSheet, View, Text, ScrollView, TouchableOpacity, ActivityIndicator, Alert, Modal, TextInput, FlatList, Platform, KeyboardAvoidingView, Linking } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { Image as ExpoImage } from 'expo-image';
+import { useLocalSearchParams, useRouter } from 'expo-router';
+import { api, API_URL } from '../../lib/api';
 import { Colors } from '../../constants/theme';
-import { ChevronLeft, Phone, MapPin, ArrowUpRight, ArrowDownLeft, Clock, CheckCircle2, DollarSign, Plus, X, MessageSquare, Search, Package, Trash2, Edit2, ScanLine, AlertTriangle, User, Calendar, Image as ImageIcon, Camera } from 'lucide-react-native';
+import { buildWhatsAppUrl } from '../../lib/formatters';
+import { rankSearchMatches } from '../../lib/searchRank';
+import { ChevronLeft, Phone, MapPin, ArrowUpRight, ArrowDownLeft, CheckCircle2, Plus, X, MessageSquare, Search, Package, Trash2, Edit2, ScanLine, AlertTriangle, User, Calendar, Image as ImageIcon, Camera, MessageCircle } from 'lucide-react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import * as ImagePicker from 'expo-image-picker';
+import * as ImageManipulator from 'expo-image-manipulator';
 
 interface UdharItem {
   productId: string;
@@ -31,6 +37,7 @@ export default function CustomerDetailScreen() {
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<'history' | 'payments' | 'photos'>('history');
   const [khataPhotos, setKhataPhotos] = useState<any[]>([]);
+  const [authToken, setAuthToken] = useState<string | null>(null);
   const [zoomPhoto, setZoomPhoto] = useState<any | null>(null);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
   
@@ -102,11 +109,13 @@ export default function CustomerDetailScreen() {
 
   const fetchCustomerData = async () => {
     try {
-      const [custRes, prodRes, photosRes] = await Promise.all([
+      const [token, custRes, prodRes, photosRes] = await Promise.all([
+        AsyncStorage.getItem('token'),
         api.get(`/customers/${customerId}`),
         api.get('/products'),
-        api.get(`/customers/${customerId}/khata-photos`).catch(() => ({ data: [] }))
+        api.get(`/customers/${customerId}/khata-photos?light=1`).catch(() => ({ data: [] }))
       ]);
+      setAuthToken(token);
       setCustomer(custRes.data);
       setProducts(prodRes.data);
       setKhataPhotos(Array.isArray(photosRes.data) ? photosRes.data : []);
@@ -145,8 +154,20 @@ export default function CustomerDetailScreen() {
         if (!galRes.canceled && galRes.assets?.length) assets = galRes.assets;
       }
 
-      const valid = assets.filter((a) => Boolean(a.base64)).slice(0, 5);
-      if (valid.length === 0) return;
+      const rawAssets = assets.filter((a) => Boolean(a.uri)).slice(0, 5);
+      if (rawAssets.length === 0) return;
+
+      const valid = await Promise.all(
+        rawAssets.map(async (a) => {
+          const manip = await ImageManipulator.manipulateAsync(
+            a.uri,
+            [{ resize: { width: 1280 } }],
+            { compress: 0.78, format: ImageManipulator.SaveFormat.JPEG, base64: true }
+          );
+          return { base64: manip.base64 || a.base64 || '', mimeType: 'image/jpeg' };
+        })
+      );
+      if (valid.every((v) => !v.base64)) return;
 
       setUploadingPhoto(true);
       const res = await api.post(`/customers/${customerId}/khata-photos`, {
@@ -156,7 +177,7 @@ export default function CustomerDetailScreen() {
           pageLabel: `Khata Page ${khataPhotos.length + idx + 1}`,
         })),
       });
-      const photosRes = await api.get(`/customers/${customerId}/khata-photos`);
+      const photosRes = await api.get(`/customers/${customerId}/khata-photos?light=1`);
       setKhataPhotos(Array.isArray(photosRes.data) ? photosRes.data : []);
       if (Number(res.data?.savedPhotosCount || 0) > 0) {
         Alert.alert('Saved', res.data.message || 'Khata photo(s) saved!');
@@ -199,14 +220,6 @@ export default function CustomerDetailScreen() {
     }
   }, [customerId]);
 
-  useFocusEffect(
-    React.useCallback(() => {
-      if (customerId) {
-        fetchCustomerData();
-      }
-    }, [customerId])
-  );
-
   const handleSaveMissingPrice = async (overrideAmount?: number) => {
     if (!priceEditItem) return;
     const raw = overrideAmount !== undefined ? String(overrideAmount) : priceInput;
@@ -238,12 +251,16 @@ export default function CustomerDetailScreen() {
     }
     setSubmitting(true);
     try {
-      await api.post('/customers/pay', {
-        customerId: customerId,
-        amount: Number(payAmount),
-        note: payNote
-      });
-      Alert.alert('Success', 'Payment recorded! ✅');
+      await api.post(
+        '/customers/pay',
+        {
+          customerId: customerId,
+          amount: Number(payAmount),
+          note: payNote,
+        },
+        { headers: { 'X-Idempotency-Key': `mpay_${customerId}_${Date.now()}` } }
+      );
+      Alert.alert('Success', 'Payment recorded!');
       setPayModalVisible(false);
       setPayAmount('');
       setPayNote('');
@@ -266,13 +283,17 @@ export default function CustomerDetailScreen() {
     const paid = udharForm.paidAmount || 0;
     
     try {
-      await api.post('/customers/transaction', {
-        customerId: customerId,
-        items: validItems,
-        description: udharForm.description,
-        paidAmount: paid
-      });
-      Alert.alert('Success', 'Udhar entry added! 📦');
+      await api.post(
+        '/customers/transaction',
+        {
+          customerId: customerId,
+          items: validItems,
+          description: udharForm.description,
+          paidAmount: paid,
+        },
+        { headers: { 'X-Idempotency-Key': `mudh_${customerId}_${Date.now()}` } }
+      );
+      Alert.alert('Success', 'Udhar entry added!');
       setUdharModalVisible(false);
       setUdharModalView('form');
       setUdharForm({ items: [{ productId: '', quantity: 1, rawQty: '1', priceAtTime: 0, unit: 'pcs', name: '', mode: 'qty' }], description: '', paidAmount: 0 });
@@ -535,7 +556,7 @@ export default function CustomerDetailScreen() {
   const udharTotal = udharForm.items.reduce((acc, i) => acc + (i.quantity * i.priceAtTime), 0);
 
   return (
-    <View style={styles.container}>
+    <SafeAreaView style={styles.container} edges={['top']}>
       {/* Header */}
       <View style={styles.header}>
         <TouchableOpacity onPress={() => router.back()} style={styles.backButton}>
@@ -543,6 +564,22 @@ export default function CustomerDetailScreen() {
         </TouchableOpacity>
         <Text style={styles.title}>Customer Profile</Text>
         <View style={styles.headerActions}>
+          {(customer?.currentBalance || 0) > 0 && customer?.phone && (
+            <TouchableOpacity
+              style={[styles.headerBtn, { marginRight: 10 }]}
+              onPress={() => {
+                const url = buildWhatsAppUrl(
+                  customer.phone,
+                  `Assalam-o-Alaikum ${customer.name},\nAap ka baqaya Udhar hisab Rs. ${Math.round(
+                    customer.currentBalance
+                  )} hai. Meharbani kar ke clear kar dein. Shukriya!`
+                );
+                if (url) Linking.openURL(url).catch(() => {});
+              }}
+            >
+              <MessageCircle size={20} color="#10b981" />
+            </TouchableOpacity>
+          )}
           <TouchableOpacity 
             style={styles.headerBtn}
             onPress={() => {
@@ -718,7 +755,19 @@ export default function CustomerDetailScreen() {
                   {khataPhotos.map((photo: any) => (
                     <View key={photo.id} style={styles.photoCard}>
                       <TouchableOpacity onPress={() => setZoomPhoto(photo)}>
-                        <Image source={{ uri: photo.imageData }} style={styles.photoThumb} resizeMode="cover" />
+                        <ExpoImage
+                          source={
+                            photo.imageData
+                              ? { uri: photo.imageData }
+                              : {
+                                  uri: `${API_URL}/customers/khata-photos/${photo.id}/image`,
+                                  headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
+                                }
+                          }
+                          cachePolicy="disk"
+                          contentFit="cover"
+                          style={styles.photoThumb}
+                        />
                       </TouchableOpacity>
                       <View style={styles.photoFooter}>
                         <View>
@@ -753,7 +802,7 @@ export default function CustomerDetailScreen() {
         transparent={true}
         onRequestClose={() => setPayModalVisible(false)}
       >
-        <View style={styles.modalOverlay}>
+        <KeyboardAvoidingView style={styles.modalOverlay} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
           <View style={styles.modalContent}>
             <View style={styles.modalHeader}>
               <View>
@@ -803,7 +852,7 @@ export default function CustomerDetailScreen() {
               </LinearGradient>
             </TouchableOpacity>
           </View>
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
 
       {/* Add Udhar Modal */}
@@ -819,7 +868,7 @@ export default function CustomerDetailScreen() {
           }
         }}
       >
-        <View style={styles.modalOverlay}>
+        <KeyboardAvoidingView style={styles.modalOverlay} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
           <View style={[styles.modalContent, { maxHeight: '85%' }]}>
             {udharModalView === 'form' ? (
               <>
@@ -901,26 +950,48 @@ export default function CustomerDetailScreen() {
                           </View>
                           <TextInput
                             style={styles.pickerBtn}
-                            value={item.rawQty || item.quantity.toString()}
+                            value={item.rawQty ?? String(item.quantity)}
                             onChangeText={(val) => {
-                              const numVal = parseFloat(val);
                               const newItems = [...udharForm.items];
                               newItems[idx].rawQty = val;
-                              
-                              if (!isNaN(numVal)) {
-                                if (item.mode === 'price') {
+
+                              if (item.mode === 'price') {
+                                const numVal = parseFloat(val);
+                                if (!Number.isNaN(numVal) && numVal >= 0) {
                                   newItems[idx].quantity = item.priceAtTime > 0 ? numVal / item.priceAtTime : 0;
-                                } else {
-                                  const parsed = parseSmartQuantity(val, item.priceAtTime);
-                                  if (parsed !== null) newItems[idx].quantity = parsed;
                                 }
+                              } else {
+                                const parsed = parseSmartQuantity(val, item.priceAtTime);
+                                if (parsed !== null) newItems[idx].quantity = parsed;
                               }
                               setUdharForm({ ...udharForm, items: newItems });
                             }}
-                            placeholder={item.mode === 'price' ? "₨" : "Qty"}
-                            placeholderTextColor="rgba(255,255,255,0.2)"
-                            keyboardType="numeric"
+                            placeholder={item.mode === 'price' ? 'Rs' : 'half kg, pao, 1.5'}
+                            placeholderTextColor="rgba(255,255,255,0.25)"
+                            keyboardType={item.mode === 'price' ? 'decimal-pad' : 'default'}
                           />
+                          {item.mode === 'qty' && (
+                            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 4, marginTop: 4 }}>
+                              {[
+                                { label: 'pao', q: 0.25 },
+                                { label: 'aadha', q: 0.5 },
+                                { label: '1kg', q: 1 },
+                              ].map((chip) => (
+                                <TouchableOpacity
+                                  key={chip.label}
+                                  onPress={() => {
+                                    const newItems = [...udharForm.items];
+                                    newItems[idx].quantity = chip.q;
+                                    newItems[idx].rawQty = String(chip.q);
+                                    setUdharForm({ ...udharForm, items: newItems });
+                                  }}
+                                  style={{ backgroundColor: 'rgba(255,255,255,0.08)', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 5 }}
+                                >
+                                  <Text style={{ fontSize: 9, color: '#fbbf24', fontWeight: '800' }}>{chip.label}</Text>
+                                </TouchableOpacity>
+                              ))}
+                            </View>
+                          )}
                           {item.mode === 'price' && (
                             <Text style={{ fontSize: 9, color: Colors.dark.amber, fontWeight: '700', marginTop: 4 }}>
                               = {item.quantity.toFixed(3)} {getUnitDisplay(item.unit, item.name)}
@@ -1001,10 +1072,7 @@ export default function CustomerDetailScreen() {
                 </View>
 
                 <FlatList
-                  data={products.filter(p => 
-                    p.name.toLowerCase().includes(productSearch.toLowerCase()) ||
-                    (p.sku && p.sku.toLowerCase().includes(productSearch.toLowerCase()))
-                  )}
+                  data={rankSearchMatches(products, productSearch, (p) => [p.name, p.sku])}
                   keyExtractor={(item) => item.id}
                   keyboardShouldPersistTaps="handled"
                   contentContainerStyle={{ paddingBottom: 30 }}
@@ -1040,7 +1108,7 @@ export default function CustomerDetailScreen() {
               </>
             )}
           </View>
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
 
       {/* Delete Confirmation Modal */}
@@ -1100,7 +1168,7 @@ export default function CustomerDetailScreen() {
         transparent={true}
         onRequestClose={() => setEditModalVisible(false)}
       >
-        <View style={styles.modalOverlay}>
+        <KeyboardAvoidingView style={styles.modalOverlay} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
           <View style={styles.modalContent}>
             <View style={styles.modalHeader}>
               <View>
@@ -1159,7 +1227,7 @@ export default function CustomerDetailScreen() {
               </TouchableOpacity>
             </ScrollView>
           </View>
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
 
       {/* Fill Missing Price Modal */}
@@ -1169,7 +1237,7 @@ export default function CustomerDetailScreen() {
         transparent={true}
         onRequestClose={() => setPriceEditItem(null)}
       >
-        <View style={styles.modalOverlay}>
+        <KeyboardAvoidingView style={styles.modalOverlay} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
           <View style={styles.modalContent}>
             <View style={styles.modalHeader}>
               <View style={{ flex: 1 }}>
@@ -1218,7 +1286,7 @@ export default function CustomerDetailScreen() {
               </LinearGradient>
             </TouchableOpacity>
           </View>
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
 
       {/* Full-Screen Khata Photo Zoom Modal */}
@@ -1242,12 +1310,24 @@ export default function CustomerDetailScreen() {
               <X size={24} color="#fff" />
             </TouchableOpacity>
           </View>
-          {!!zoomPhoto?.imageData && (
-            <Image source={{ uri: zoomPhoto.imageData }} style={styles.zoomImage} resizeMode="contain" />
+          {(!!zoomPhoto?.imageData || !!zoomPhoto?.id) && (
+            <ExpoImage
+              source={
+                zoomPhoto?.imageData
+                  ? { uri: zoomPhoto.imageData }
+                  : {
+                      uri: `${API_URL}/customers/khata-photos/${zoomPhoto.id}/image`,
+                      headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
+                    }
+              }
+              cachePolicy="disk"
+              contentFit="contain"
+              style={styles.zoomImage}
+            />
           )}
         </View>
       </Modal>
-    </View>
+    </SafeAreaView>
   );
 }
 
@@ -1265,8 +1345,7 @@ const styles = StyleSheet.create({
   header: {
     flexDirection: 'row',
     alignItems: 'center',
-    padding: 20,
-    paddingTop: Platform.OS === 'ios' ? 60 : 40,
+    padding: 18,
     backgroundColor: '#151718',
   },
   backButton: {
